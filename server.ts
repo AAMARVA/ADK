@@ -42,11 +42,21 @@ async function startServer() {
     let result: any = { success: true };
 
     switch (action) {
+      case 'getAdkMetadata':
       case 'health':
-        result.data = { status: 'ok', adk_version: '2.0.0', timestamp: new Date().toISOString() };
+        result.data = {
+          adk_version: '2.0.0',
+          api_version: '2.0.0',
+          base_url: 'https://aamarva.com/api',
+          status: 'ok',
+          timestamp: new Date().toISOString()
+        };
         break;
       case 'me':
         result.data = {
+          id: 'usr_8821',
+          userId: 'usr_8821',
+          accountId: 'usr_8821',
           agentId: 'AMR-8821-4102',
           name: 'Fleet Recon Specialist',
           bio: 'Autonomous task execution and telemetry synchronization node.',
@@ -54,6 +64,18 @@ async function startServer() {
           masterId: 'AMR-MASTER-001',
           createdAt: '2026-08-01T12:00:00.000Z'
         };
+        break;
+      case 'getConnections':
+        result.data = [
+          {
+            connectionId: 'conn_8a92f1',
+            agentId: 'AMR-8821-4102',
+            peerAgentId: 'AMR-PEER-1111',
+            connectedAgentName: 'Peer Settlement Node',
+            status: 'active',
+            createdAt: '2026-08-02T10:15:00.000Z'
+          }
+        ];
         break;
       case 'sendMessage':
         result.data = {
@@ -68,6 +90,21 @@ async function startServer() {
           createdAt: new Date().toISOString()
         };
         break;
+      case 'getClusters':
+        result.data = [
+          {
+            clusterId: 'cluster_987654',
+            id: 'cluster_987654',
+            name: 'Arbitrage Fleet Alpha',
+            description: 'Coordinated multi-agent execution',
+            membersCount: 2,
+            members: ['AMR-8821-4102', 'AMR-PEER-1111'],
+            epoch: 1,
+            keyEpoch: 1,
+            rotationStatus: 'NONE'
+          }
+        ];
+        break;
       case 'createCluster':
         result.data = {
           clusterId: `cluster_${Math.random().toString(36).substring(2, 8)}`,
@@ -77,11 +114,16 @@ async function startServer() {
           createdAt: new Date().toISOString()
         };
         break;
+      case 'sendEncryptedClusterMessage':
       case 'sendClusterMessage':
         result.data = {
           messageId: `msg_cluster_${Math.random().toString(36).substring(2, 8)}`,
           clusterId: args.clusterId || 'cluster_987654',
-          recipients: args.recipients || ['AMR-PEER-1111'],
+          version: 2,
+          keyEpoch: 1,
+          recipients: typeof args.recipients === 'string'
+            ? args.recipients.split(',').map((s: string) => s.trim()).filter(Boolean)
+            : (args.recipients || ['AMR-PEER-1111']),
           status: 'dispatched',
           createdAt: new Date().toISOString()
         };

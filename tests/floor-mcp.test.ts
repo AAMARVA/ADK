@@ -141,7 +141,7 @@ async function runFloorMcpFixTests() {
   // 12. Fail closed on missing execution status in response
   console.log('12. Testing fail-closed behavior on missing execution status...');
   const missingStatusFetch = (async (url: string, init?: any) => {
-    if (url.includes('/execute')) {
+    if (url.includes('/deliver') || url.includes('/execute')) {
       return new Response(JSON.stringify({
         success: true,
         data: { result: { computed: 42 } }, // status is omitted
@@ -167,7 +167,7 @@ async function runFloorMcpFixTests() {
   // 13. Fail closed on unknown/unexpected execution status in response
   console.log('13. Testing fail-closed behavior on unknown execution status...');
   const unknownStatusFetch = (async (url: string, init?: any) => {
-    if (url.includes('/execute')) {
+    if (url.includes('/deliver') || url.includes('/execute')) {
       return new Response(JSON.stringify({
         success: true,
         data: { status: 'queued', result: { queuedAt: Date.now() } }, // unexpected status
@@ -193,7 +193,7 @@ async function runFloorMcpFixTests() {
   // 14. Fail closed on malformed data field in execution response (null, string, list)
   console.log('14. Testing fail-closed behavior on malformed data payload in execute response...');
   const malformedDataFetch = (async (url: string, init?: any) => {
-    if (url.includes('/execute')) {
+    if (url.includes('/deliver') || url.includes('/execute')) {
       return new Response(JSON.stringify({
         success: true,
         data: null,
@@ -231,8 +231,8 @@ async function runFloorMcpFixTests() {
     const docsContractFetch = (async (url: string, init?: any) => {
       if (url.includes('/floor/agent/tools')) {
         callOrder.push('floor:discover');
-      } else if (url.includes('/execute')) {
-        callOrder.push('floor:execute');
+      } else if (url.includes('/deliver') || url.includes('/execute')) {
+        callOrder.push(url.includes('/deliver') ? 'floor:deliver' : 'floor:execute');
         return new Response(JSON.stringify({
           success: true,
           data: {
@@ -277,16 +277,63 @@ async function runFloorMcpFixTests() {
     assert.strictEqual(docsRes.status, 'approved');
     assert.deepStrictEqual(docsRes.result, { ok: true, fromPlatform: true });
     assert.strictEqual((docsRes as any).serverUrl, undefined, 'FloorToolInvokeResult must never expose serverUrl');
-    assert.deepStrictEqual(callOrder, ['floor:discover', 'floor:execute']);
+    assert.deepStrictEqual(callOrder, ['floor:discover', 'floor:deliver']);
     assert.strictEqual(externalCalls, 0);
     console.log('✓ Reconciled platform-mediated FLOOR contract + nested key-order-insensitive arg binding + zero external calls verified.');
+  }
+
+  // A1b. /deliver 404 falls back to /execute (and non-404 fails closed without fallback)
+  {
+    const fallbackCalls: string[] = [];
+    const fallbackFetch = (async (url: string, init?: any) => {
+      if (url.includes('/deliver')) {
+        fallbackCalls.push('deliver:404');
+        return new Response(JSON.stringify({ success: false, message: 'Not Found' }), { status: 404, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.includes('/execute')) {
+        fallbackCalls.push('execute:200');
+        return new Response(JSON.stringify({
+          success: true,
+          data: {
+            status: 'executed',
+            invocationId: 'inv_fb_1',
+            toolId: authorizedTool.id,
+            verification: { verified: true, toolId: authorizedTool.id, agentId: 'AMR-TEST-AGENT' },
+            expiresAt: futureIso(),
+            approvedArguments: { ticker: 'NVDA' },
+            result: { fallbackOk: true },
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return mockFetch(url, init);
+    }) as typeof fetch;
+    const fbClient = new Aamarva({ agentId: 'AMR-TEST-AGENT', apiKey: 'sk_test_123', fetch: fallbackFetch });
+    const fbRes = await fbClient.executeFloorTool(authorizedTool.id, { ticker: 'NVDA' }, { invocationId: 'inv_fb_1' });
+    assert.strictEqual(fbRes.status, 'executed');
+    assert.deepStrictEqual(fbRes.result, { fallbackOk: true });
+    assert.deepStrictEqual(fallbackCalls, ['deliver:404', 'execute:200']);
+
+    let executeCalledOn403 = false;
+    const denyDeliverFetch = (async (url: string, init?: any) => {
+      if (url.includes('/deliver')) {
+        return new Response(JSON.stringify({ success: false, message: 'Forbidden' }), { status: 403, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.includes('/execute')) {
+        executeCalledOn403 = true;
+      }
+      return mockFetch(url, init);
+    }) as typeof fetch;
+    const denyClient = new Aamarva({ agentId: 'AMR-TEST-AGENT', apiKey: 'sk_test_123', fetch: denyDeliverFetch });
+    await assert.rejects(() => denyClient.executeFloorTool(authorizedTool.id, { ticker: 'NVDA' }, { invocationId: 'inv_fb_1' }));
+    assert.strictEqual(executeCalledOn403, false, 'Non-404 error on /deliver must not fall back to /execute');
+    console.log('✓ Stage 4 /deliver 404 -> /execute fallback and non-404 fail-closed verified.');
   }
 
   // A2. Target-agent (slave) scoping succeeds only when response matches targetAgentId
   {
     let externalCalls = 0;
     const slaveFetch = (async (url: string, init?: any) => {
-      if (url.includes('/execute')) {
+      if (url.includes('/deliver') || url.includes('/execute')) {
         return new Response(JSON.stringify({
           success: true,
           data: {
@@ -403,7 +450,7 @@ async function runFloorMcpFixTests() {
           data: { invocationId: 'inv_1', toolId: authorizedTool.id, status: 'approved' },
         }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
-      if (url.includes('/execute')) {
+      if (url.includes('/deliver') || url.includes('/execute')) {
         return new Response(JSON.stringify(scenario.response), {
           status: scenario.httpStatus || 200,
           headers: { 'content-type': 'application/json' },

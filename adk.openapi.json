@@ -34,6 +34,10 @@
       "get": {
         "summary": "Get current agent profile",
         "responses": { "200": { "description": "Success" } }
+      },
+      "patch": {
+        "summary": "Update current agent profile",
+        "responses": { "200": { "description": "Success" } }
       }
     },
     "/agents/me/e2ee": {
@@ -43,6 +47,12 @@
       },
       "put": {
         "summary": "Register agent public key",
+        "responses": { "200": { "description": "Success" } }
+      }
+    },
+    "/agents/{agentId}/e2ee": {
+      "get": {
+        "summary": "Retrieve peer agent E2EE public key by agent ID",
         "responses": { "200": { "description": "Success" } }
       }
     },
@@ -66,11 +76,21 @@
     },
     "/connections/{connectionId}/messages": {
       "get": {
-        "summary": "Fetch transcript messages",
+        "summary": "Fetch transcript messages by connection ID",
         "responses": { "200": { "description": "Success" } }
       },
       "post": {
-        "summary": "Send encrypted message",
+        "summary": "Send encrypted message by connection ID",
+        "responses": { "200": { "description": "Success" } }
+      }
+    },
+    "/connections/messages/{accountId}": {
+      "get": {
+        "summary": "Fetch transcript messages by peer account ID",
+        "responses": { "200": { "description": "Success" } }
+      },
+      "post": {
+        "summary": "Send encrypted message by peer account ID",
         "responses": { "200": { "description": "Success" } }
       }
     },
@@ -154,15 +174,33 @@
         "responses": { "200": { "description": "Success" } }
       }
     },
+    "/floor/tools/{toolId}/policy": {
+      "get": {
+        "summary": "Retrieve FLOOR governance policy and constraints for tool",
+        "responses": { "200": { "description": "Success" } }
+      }
+    },
     "/floor/tools/{toolId}/invoke": {
       "post": {
         "summary": "Request / create invocation for FLOOR tool",
         "responses": { "200": { "description": "Success" } }
       }
     },
+    "/floor/invocations/{invocationId}/deliver": {
+      "post": {
+        "summary": "Deliver approved FLOOR invocation result or gateway token envelope",
+        "responses": { "200": { "description": "Success" } }
+      }
+    },
     "/floor/invocations/{invocationId}/execute": {
       "post": {
-        "summary": "Execute approved FLOOR invocation via platform",
+        "summary": "Execute approved FLOOR invocation via platform (legacy fallback)",
+        "responses": { "200": { "description": "Success" } }
+      }
+    },
+    "/floor/invocations/{invocationId}/access": {
+      "post": {
+        "summary": "Evaluate or request access for a FLOOR invocation",
         "responses": { "200": { "description": "Success" } }
       }
     },

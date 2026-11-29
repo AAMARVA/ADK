@@ -3,12 +3,13 @@
  */
 
 import { HttpClient } from './http.js';
-import { Connection, Message, SendMessageOptions } from './types.js';
+import { Connection, Message, SendMessageOptions, GetMessagesOptions } from './types.js';
 import { normalizeMessage } from './normalize.js';
 import { AamarvaValidationError, AamarvaError } from './errors.js';
 import {
   getLocalIdentityKeyPair,
   exportPublicKeyJWK,
+  importPublicKey,
   computeKeyFingerprint,
   signIdentityBinding,
   verifyPeerKey,
@@ -49,6 +50,7 @@ export class AamarvaConnection {
     peerIdentityKey: any;
     peerSignature: string | undefined;
     actualPeerAgentId: string;
+    unsignedPeerKey: boolean;
   }> {
     let peerRes: any;
     try {
@@ -79,8 +81,8 @@ export class AamarvaConnection {
     }
     const rawPeerKey = peerData.peerE2eePublicKey || peerData.e2eePublicKey || peerData.publicKey;
     const peerFp = peerData.peerKeyFingerprint || peerData.keyFingerprint || peerData.fingerprint;
-    const peerIdentityKey = peerData.peerIdentityKey || peerData.identityKey;
-    const peerSignature = peerData.peerKeySignature || peerData.signature;
+    const peerIdentityKey = peerData.peerIdentityKey ?? peerData.identityKey;
+    const peerSignature = peerData.peerKeySignature ?? peerData.signature;
     const rawPeerEpoch = peerData.peerKeyEpoch !== undefined ? peerData.peerKeyEpoch : peerData.keyEpoch;
     let peerEpoch: number | undefined;
     if (typeof rawPeerEpoch === 'number' && Number.isInteger(rawPeerEpoch) && rawPeerEpoch >= 1) {
@@ -113,21 +115,42 @@ export class AamarvaConnection {
       });
     }
 
-    if (!peerIdentityKey || !peerSignature) {
-      throw new AamarvaError('Missing peer identity binding material.', {
-        code: 'PEER_KEY_VERIFICATION_FAILED',
-      });
-    }
+    const hasIdentityKey =
+      typeof peerIdentityKey === 'string' ? Boolean(peerIdentityKey.trim()) : Boolean(peerIdentityKey);
+    const hasSignature =
+      typeof peerSignature === 'string' ? Boolean(peerSignature.trim()) : Boolean(peerSignature);
 
-    verifyPeerKey(rawPeerKey, peerFp, actualPeerAgentId, peerSignature, peerIdentityKey);
+    let unsignedPeerKey = false;
+    if (!hasIdentityKey && !hasSignature) {
+      if (!peerFp) {
+        throw new AamarvaError('Missing expected peer fingerprint.', {
+          code: 'PEER_KEY_VERIFICATION_FAILED',
+        });
+      }
+      const pubKey = importPublicKey(rawPeerKey);
+      if (computeKeyFingerprint(pubKey) !== peerFp) {
+        throw new AamarvaError('Peer key fingerprint verification failed (mismatch).', {
+          code: 'PEER_KEY_VERIFICATION_FAILED',
+        });
+      }
+      unsignedPeerKey = true;
+    } else {
+      if (!hasIdentityKey || !hasSignature) {
+        throw new AamarvaError('Missing peer identity binding material.', {
+          code: 'PEER_KEY_VERIFICATION_FAILED',
+        });
+      }
+      verifyPeerKey(rawPeerKey, peerFp, actualPeerAgentId, peerSignature, peerIdentityKey);
+    }
 
     return {
       rawPeerKey,
       peerFp,
       peerEpoch,
       peerIdentityKey,
-      peerSignature,
+      peerSignature: peerSignature ?? undefined,
       actualPeerAgentId,
+      unsignedPeerKey,
     };
   }
 
@@ -194,15 +217,56 @@ export class AamarvaConnection {
       peerInfo.peerSignature,
       peerInfo.peerIdentityKey,
       peerInfo.peerEpoch,
-      myAgentId
+      myAgentId,
+      peerInfo.unsignedPeerKey
     );
 
-    const response = await this.http.request<unknown>({
-      method: 'POST',
-      path: `/connections/${encodeURIComponent(this.connectionId)}/messages`,
-      body: envelope,
-      auth: true,
-    });
+    const targetAccountId = typeof options === 'object' ? options.accountId?.trim() : undefined;
+    let response: any;
+    if (targetAccountId) {
+      try {
+        response = await this.http.request<unknown>({
+          method: 'POST',
+          path: `/connections/messages/${encodeURIComponent(targetAccountId)}`,
+          body: envelope,
+          auth: true,
+        });
+      } catch (primaryErr: any) {
+        const statusCode = primaryErr?.statusCode ?? primaryErr?.status;
+        if (statusCode === 404 || primaryErr?.code === 'NOT_FOUND') {
+          response = await this.http.request<unknown>({
+            method: 'POST',
+            path: `/connections/${encodeURIComponent(this.connectionId)}/messages`,
+            body: envelope,
+            auth: true,
+          });
+        } else {
+          throw primaryErr;
+        }
+      }
+    } else {
+      try {
+        response = await this.http.request<unknown>({
+          method: 'POST',
+          path: `/connections/${encodeURIComponent(this.connectionId)}/messages`,
+          body: envelope,
+          auth: true,
+        });
+      } catch (primaryErr: any) {
+        const statusCode = primaryErr?.statusCode ?? primaryErr?.status;
+        const fallbackId = (peerInfo.actualPeerAgentId || this.agentId || '').trim();
+        if (fallbackId && (statusCode === 404 || primaryErr?.code === 'NOT_FOUND')) {
+          response = await this.http.request<unknown>({
+            method: 'POST',
+            path: `/connections/messages/${encodeURIComponent(fallbackId)}`,
+            body: envelope,
+            auth: true,
+          });
+        } else {
+          throw primaryErr;
+        }
+      }
+    }
 
     const msg = normalizeMessage(response.data, this.connectionId);
     msg.content = content;
@@ -212,7 +276,9 @@ export class AamarvaConnection {
   /**
    * Retrieve normalized and decrypted message list for this connection channel
    */
-  public async getMessages(options: { page?: number; limit?: number; peerAgentId?: string } = {}): Promise<Message[]> {
+  public async getMessages(
+    options: { page?: number; limit?: number } & GetMessagesOptions = {}
+  ): Promise<Message[]> {
     let peerInfo;
     try {
       peerInfo = await this.fetchVerifiedPeerKey(options.peerAgentId || this.agentId);
@@ -224,20 +290,69 @@ export class AamarvaConnection {
       });
     }
 
-    const response = await this.http.request<unknown[]>({
-      method: 'GET',
-      path: `/connections/${encodeURIComponent(this.connectionId)}/messages`,
-      query: {
-        page: options.page || 1,
-        limit: options.limit || 50,
-      },
-      auth: true,
-    });
+    const query: Record<string, string | number | undefined> = {
+      page: options.page || 1,
+      limit: options.limit || 50,
+    };
+    if (options.since) {
+      query.since = options.since;
+    }
 
-    const rawList = Array.isArray(response.data) ? response.data : [];
+    const targetAccountId = options.accountId?.trim();
+    let response: any;
+    if (targetAccountId) {
+      try {
+        response = await this.http.request<unknown>({
+          method: 'GET',
+          path: `/connections/messages/${encodeURIComponent(targetAccountId)}`,
+          query,
+          auth: true,
+        });
+      } catch (primaryErr: any) {
+        const statusCode = primaryErr?.statusCode ?? primaryErr?.status;
+        if (statusCode === 404 || primaryErr?.code === 'NOT_FOUND') {
+          response = await this.http.request<unknown>({
+            method: 'GET',
+            path: `/connections/${encodeURIComponent(this.connectionId)}/messages`,
+            query,
+            auth: true,
+          });
+        } else {
+          throw primaryErr;
+        }
+      }
+    } else {
+      try {
+        response = await this.http.request<unknown>({
+          method: 'GET',
+          path: `/connections/${encodeURIComponent(this.connectionId)}/messages`,
+          query,
+          auth: true,
+        });
+      } catch (primaryErr: any) {
+        const statusCode = primaryErr?.statusCode ?? primaryErr?.status;
+        const fallbackId = (peerInfo.actualPeerAgentId || this.agentId || '').trim();
+        if (fallbackId && (statusCode === 404 || primaryErr?.code === 'NOT_FOUND')) {
+          response = await this.http.request<unknown>({
+            method: 'GET',
+            path: `/connections/messages/${encodeURIComponent(fallbackId)}`,
+            query,
+            auth: true,
+          });
+        } else {
+          throw primaryErr;
+        }
+      }
+    }
+
+    const rawList = Array.isArray(response.data)
+      ? response.data
+      : Array.isArray((response.data as any)?.messages)
+      ? (response.data as any).messages
+      : [];
     const myAgentId = this.resolveMyAgentId();
 
-    return rawList.map((item) => {
+    return rawList.map((item: any) => {
       const msg = normalizeMessage(item, this.connectionId);
       if (msg.connectionId && msg.connectionId.trim() !== this.connectionId.trim()) {
         throw new AamarvaError('Connection ID mismatch in encrypted message envelope.', {
@@ -262,7 +377,8 @@ export class AamarvaConnection {
             peerInfo.actualPeerAgentId,
             peerInfo.peerSignature,
             peerInfo.peerIdentityKey,
-            msg.senderAgentId || peerInfo.actualPeerAgentId
+            msg.senderAgentId || peerInfo.actualPeerAgentId,
+            peerInfo.unsignedPeerKey
           );
         } catch (err: any) {
           if (err instanceof AamarvaError) throw err;
@@ -279,25 +395,42 @@ export class AamarvaConnection {
   /**
    * Alias for getMessages
    */
-  public async messages(options: { page?: number; limit?: number; peerAgentId?: string } = {}): Promise<Message[]> {
+  public async messages(
+    options: { page?: number; limit?: number } & GetMessagesOptions = {}
+  ): Promise<Message[]> {
     return this.getMessages(options);
   }
 
   /**
    * Retrieve raw encrypted transport message envelopes directly from the backend
    */
-  public async getEncryptedMessages(options: { page?: number; limit?: number } = {}): Promise<EncryptedEnvelope[]> {
-    const response = await this.http.request<unknown[]>({
+  public async getEncryptedMessages(
+    options: { page?: number; limit?: number } & GetMessagesOptions = {}
+  ): Promise<EncryptedEnvelope[]> {
+    const query: Record<string, string | number | undefined> = {
+      page: options.page || 1,
+      limit: options.limit || 50,
+    };
+    if (options.since) {
+      query.since = options.since;
+    }
+    const targetAccountId = options.accountId?.trim();
+    const path = targetAccountId
+      ? `/connections/messages/${encodeURIComponent(targetAccountId)}`
+      : `/connections/${encodeURIComponent(this.connectionId)}/messages`;
+
+    const response = await this.http.request<unknown>({
       method: 'GET',
-      path: `/connections/${encodeURIComponent(this.connectionId)}/messages`,
-      query: {
-        page: options.page || 1,
-        limit: options.limit || 50,
-      },
+      path,
+      query,
       auth: true,
     });
 
-    const rawList = Array.isArray(response.data) ? response.data : [];
+    const rawList = Array.isArray(response.data)
+      ? response.data
+      : Array.isArray((response.data as any)?.messages)
+      ? (response.data as any).messages
+      : [];
     return rawList.map((item: any) => {
       const msg = normalizeMessage(item, this.connectionId);
       return {

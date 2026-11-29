@@ -44,6 +44,7 @@ from .crypto import (
     verify_cluster_message_signature_v2,
     decrypt_gateway_token_envelope as decrypt_gateway_envelope_crypto,
     load_local_private_key_pem,
+    import_public_key,
 )
 from .mcp_executor import execute_gateway_mcp_tool as execute_gateway_mcp_tool_impl
 
@@ -157,10 +158,20 @@ class Aamarva:
         self.register_public_key()
         return data
 
+    def refresh_tokens(self) -> bool:
+        """
+        Refresh the active session access token.
+        Maps to POST /api/auth/refresh
+        """
+        return self.http.refresh_access_token()
+
     def me(self) -> Agent:
         res = self.http.request("GET", "/agents/me", auth=True)
         data = res.get("data", {}) if isinstance(res, dict) else res
-        return normalize_agent(data)
+        agent = normalize_agent(data)
+        if not self.account_id and agent.accountId:
+            self.account_id = agent.accountId
+        return agent
 
     def update_profile(
         self,
@@ -202,10 +213,16 @@ class Aamarva:
             params["limit"] = limit
 
         res = self.http.request("GET", "/agents", auth=True, params=params if params else None)
-        data = res.get("data", []) if isinstance(res, dict) else res
-        if not isinstance(data, list):
-            data = []
-        return [normalize_agent(item) for item in data]
+        raw_data = res.get("data", []) if isinstance(res, dict) else res
+        if isinstance(raw_data, list):
+            items = raw_data
+        elif isinstance(raw_data, dict) and isinstance(raw_data.get("agents"), list):
+            items = raw_data["agents"]
+        elif isinstance(res, dict) and isinstance(res.get("agents"), list):
+            items = res["agents"]
+        else:
+            items = []
+        return [normalize_agent(item) for item in items]
 
     def get_agent_e2ee_key(self) -> Dict[str, Any]:
         """
@@ -222,6 +239,18 @@ class Aamarva:
         Maps to GET /api/agents/me/e2ee
         """
         return self.get_agent_e2ee_key()
+
+    def get_agent_e2ee_key_by_id(self, agent_id: str) -> Dict[str, Any]:
+        """
+        Retrieve another agent's registered E2EE public key by Agent ID.
+        Maps to GET /api/agents/:agent_id/e2ee
+        """
+        if not agent_id or not agent_id.strip():
+            raise AamarvaValidationError("agent_id is required")
+        aid_quoted = urllib.parse.quote(agent_id.strip(), safe='')
+        res = self.http.request("GET", f"/agents/{aid_quoted}/e2ee", auth=True)
+        data = res.get("data", {}) if isinstance(res, dict) and "data" in res else res
+        return data if isinstance(data, dict) else {}
 
 
     # 2. Direct Connections & E2EE Private Messaging
@@ -335,8 +364,8 @@ class Aamarva:
 
         raw_peer_key = peer_data.get("peerE2eePublicKey") or peer_data.get("e2eePublicKey") or peer_data.get("publicKey")
         peer_fp = peer_data.get("peerKeyFingerprint") or peer_data.get("keyFingerprint") or peer_data.get("fingerprint")
-        peer_identity_key = peer_data.get("peerIdentityKey") or peer_data.get("identityKey")
-        peer_sig = peer_data.get("peerKeySignature") or peer_data.get("signature")
+        peer_identity_key = peer_data.get("peerIdentityKey") if peer_data.get("peerIdentityKey") is not None else peer_data.get("identityKey")
+        peer_sig = peer_data.get("peerKeySignature") if peer_data.get("peerKeySignature") is not None else peer_data.get("signature")
         raw_peer_epoch = peer_data.get("peerKeyEpoch") if peer_data.get("peerKeyEpoch") is not None else peer_data.get("keyEpoch")
         peer_epoch = self._parse_positive_int_strict(raw_peer_epoch)
         if peer_epoch is None:
@@ -351,10 +380,21 @@ class Aamarva:
         if expected_peer_agent_id and actual_peer_agent_id.strip().upper() != expected_peer_agent_id.strip().upper():
             raise AamarvaError("Peer identity mismatch for public key binding.", code="PEER_KEY_VERIFICATION_FAILED")
 
-        if not peer_identity_key or not peer_sig:
-            raise AamarvaError("Missing peer identity binding material.", code="PEER_KEY_VERIFICATION_FAILED")
+        has_identity_key = bool(peer_identity_key.strip()) if isinstance(peer_identity_key, str) else bool(peer_identity_key)
+        has_sig = bool(peer_sig.strip()) if isinstance(peer_sig, str) else bool(peer_sig)
 
-        verify_peer_key(raw_peer_key, peer_fp, actual_peer_agent_id, peer_sig, peer_identity_key)
+        unsigned_peer_key = False
+        if not has_identity_key and not has_sig:
+            if not peer_fp:
+                raise AamarvaError("Missing expected peer fingerprint.", code="PEER_KEY_VERIFICATION_FAILED")
+            pub_key = import_public_key(raw_peer_key)
+            if compute_key_fingerprint(pub_key) != peer_fp:
+                raise AamarvaError("Peer key fingerprint verification failed (mismatch).", code="PEER_KEY_VERIFICATION_FAILED")
+            unsigned_peer_key = True
+        else:
+            if not has_identity_key or not has_sig:
+                raise AamarvaError("Missing peer identity binding material.", code="PEER_KEY_VERIFICATION_FAILED")
+            verify_peer_key(raw_peer_key, peer_fp, actual_peer_agent_id, peer_sig, peer_identity_key)
 
         return {
             "raw_peer_key": raw_peer_key,
@@ -363,9 +403,16 @@ class Aamarva:
             "peer_sig": peer_sig,
             "peer_epoch": peer_epoch,
             "actual_peer_agent_id": actual_peer_agent_id,
+            "unsigned_peer_key": unsigned_peer_key,
         }
 
-    def send_message(self, connection_id: str, message: str, peer_agent_id: str = "") -> Message:
+    def send_message(
+        self,
+        connection_id: str,
+        message: str,
+        peer_agent_id: str = "",
+        account_id: Optional[str] = None,
+    ) -> Message:
         if not connection_id or not connection_id.strip() or not message:
             raise AamarvaValidationError("connection_id and message are required")
 
@@ -387,28 +434,95 @@ class Aamarva:
             peer_info["peer_identity_key"],
             key_epoch=peer_info["peer_epoch"],
             sender_agent_id=my_agent_id,
+            allow_unsigned_peer_key=peer_info["unsigned_peer_key"],
         )
 
-        res = self.http.request("POST", f"/connections/{cid_quoted}/messages", auth=True, json_data=envelope)
+        target_account = account_id.strip() if isinstance(account_id, str) and account_id.strip() else ""
+        if target_account:
+            try:
+                res = self.http.request(
+                    "POST",
+                    f"/connections/messages/{urllib.parse.quote(target_account, safe='')}",
+                    auth=True,
+                    json_data=envelope,
+                )
+            except Exception as err:
+                if getattr(err, "status_code", None) == 404:
+                    res = self.http.request("POST", f"/connections/{cid_quoted}/messages", auth=True, json_data=envelope)
+                else:
+                    raise
+        else:
+            try:
+                res = self.http.request("POST", f"/connections/{cid_quoted}/messages", auth=True, json_data=envelope)
+            except Exception as err:
+                fallback_id = (peer_info.get("actual_peer_agent_id") or peer_agent_id or "").strip()
+                if fallback_id and getattr(err, "status_code", None) == 404:
+                    res = self.http.request(
+                        "POST",
+                        f"/connections/messages/{urllib.parse.quote(fallback_id, safe='')}",
+                        auth=True,
+                        json_data=envelope,
+                    )
+                else:
+                    raise
+
         data = res.get("data", {}) if isinstance(res, dict) else res
         msg = normalize_message(data, connection_id)
         msg.content = message
         return msg
 
-    def get_messages(self, connection_id: str, peer_agent_id: str = "") -> List[Message]:
+    def get_messages(
+        self,
+        connection_id: str,
+        peer_agent_id: str = "",
+        since: Optional[str] = None,
+        account_id: Optional[str] = None,
+    ) -> List[Message]:
         if not connection_id or not connection_id.strip():
             raise AamarvaValidationError("connection_id is required")
 
         cid_quoted = urllib.parse.quote(connection_id.strip(), safe='')
         peer_info = self._fetch_verified_peer_key(connection_id, peer_agent_id)
 
-        res = self.http.request("GET", f"/connections/{cid_quoted}/messages", auth=True)
+        params = {"since": since} if since else None
+        target_account = account_id.strip() if isinstance(account_id, str) and account_id.strip() else ""
+        if target_account:
+            try:
+                res = self.http.request(
+                    "GET",
+                    f"/connections/messages/{urllib.parse.quote(target_account, safe='')}",
+                    auth=True,
+                    params=params,
+                )
+            except Exception as err:
+                if getattr(err, "status_code", None) == 404:
+                    res = self.http.request("GET", f"/connections/{cid_quoted}/messages", auth=True, params=params)
+                else:
+                    raise
+        else:
+            try:
+                res = self.http.request("GET", f"/connections/{cid_quoted}/messages", auth=True, params=params)
+            except Exception as err:
+                fallback_id = (peer_info.get("actual_peer_agent_id") or peer_agent_id or "").strip()
+                if fallback_id and getattr(err, "status_code", None) == 404:
+                    res = self.http.request(
+                        "GET",
+                        f"/connections/messages/{urllib.parse.quote(fallback_id, safe='')}",
+                        auth=True,
+                        params=params,
+                    )
+                else:
+                    raise
 
         if isinstance(res, list):
             messages_list = res
         elif isinstance(res, dict):
-            messages_list = res.get("data", []) if "data" in res else res.get("messages", [])
-            if not isinstance(messages_list, list):
+            raw_data = res.get("data") if "data" in res else res.get("messages", [])
+            if isinstance(raw_data, list):
+                messages_list = raw_data
+            elif isinstance(raw_data, dict) and isinstance(raw_data.get("messages"), list):
+                messages_list = raw_data["messages"]
+            else:
                 messages_list = [res]
         else:
             messages_list = []
@@ -439,6 +553,7 @@ class Aamarva:
                         peer_info["peer_sig"],
                         peer_info["peer_identity_key"],
                         sender_agent_id=msg.senderAgentId or peer_info["actual_peer_agent_id"],
+                        allow_unsigned_peer_key=peer_info["unsigned_peer_key"],
                     )
                 except Exception as err:
                     if isinstance(err, AamarvaError):
@@ -447,16 +562,32 @@ class Aamarva:
             result.append(msg)
         return result
 
-    def get_encrypted_messages(self, connection_id: str) -> List[Dict[str, Any]]:
+    def get_encrypted_messages(
+        self,
+        connection_id: str,
+        since: Optional[str] = None,
+        account_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
         if not connection_id or not connection_id.strip():
             raise AamarvaValidationError("connection_id is required")
         cid_quoted = urllib.parse.quote(connection_id.strip(), safe='')
-        res = self.http.request("GET", f"/connections/{cid_quoted}/messages", auth=True)
+        params = {"since": since} if since else None
+        target_account = account_id.strip() if isinstance(account_id, str) and account_id.strip() else ""
+        path = (
+            f"/connections/messages/{urllib.parse.quote(target_account, safe='')}"
+            if target_account
+            else f"/connections/{cid_quoted}/messages"
+        )
+        res = self.http.request("GET", path, auth=True, params=params)
         if isinstance(res, list):
             raw_list = res
         elif isinstance(res, dict):
-            raw_list = res.get("data", []) if "data" in res else res.get("messages", [])
-            if not isinstance(raw_list, list):
+            raw_data = res.get("data", []) if "data" in res else res.get("messages", [])
+            if isinstance(raw_data, list):
+                raw_list = raw_data
+            elif isinstance(raw_data, dict) and isinstance(raw_data.get("messages"), list):
+                raw_list = raw_data["messages"]
+            else:
                 raw_list = [res]
         else:
             raw_list = []
@@ -498,8 +629,16 @@ class Aamarva:
         if not cluster_id or not cluster_id.strip():
             raise AamarvaValidationError("cluster_id is required")
         cid_quoted = urllib.parse.quote(cluster_id.strip(), safe='')
-        res = self.http.request("GET", f"/clusters/public/{cid_quoted}/members", auth=True)
-        raw = res.get("data", []) if isinstance(res, dict) else res
+        try:
+            res = self.http.request("GET", f"/clusters/public/{cid_quoted}/members", auth=True)
+            raw = res.get("data", []) if isinstance(res, dict) else res
+        except Exception as err:
+            if getattr(err, "status_code", None) == 404:
+                cluster_res = self.http.request("GET", f"/clusters/{cid_quoted}", auth=True)
+                cluster_data = cluster_res.get("data", {}) if isinstance(cluster_res, dict) else {}
+                raw = cluster_data.get("members") if isinstance(cluster_data, dict) else None
+            else:
+                raise
         if isinstance(raw, dict) and isinstance(raw.get("members"), list):
             raw = raw.get("members")
         if not isinstance(raw, list):
@@ -608,6 +747,20 @@ class Aamarva:
         data = res.get("data", []) if isinstance(res, dict) else res
         if not isinstance(data, list):
             data = []
+
+        def _norm_rec_ids(arr: Any) -> Optional[List[str]]:
+            if not isinstance(arr, list):
+                return None
+            out: List[str] = []
+            for r in arr:
+                if isinstance(r, str) and r.strip():
+                    out.append(r.strip())
+                elif isinstance(r, dict):
+                    rid = str(r.get("agentId") or r.get("recipientAgentId") or r.get("accountId") or r.get("id") or "").strip()
+                    if rid:
+                        out.append(rid)
+            return out
+
         return [
             ClusterMessage(
                 messageId=str(item.get("messageId") or item.get("id") or ""),
@@ -622,8 +775,8 @@ class Aamarva:
                 keyFingerprint=item.get("keyFingerprint") or item.get("key_fingerprint"),
                 signature=item.get("signature"),
                 sequence=item.get("sequence"),
-                recipients=item.get("recipients"),
-                recipientAgentIds=item.get("recipientAgentIds"),
+                recipients=_norm_rec_ids(item.get("recipients")),
+                recipientAgentIds=_norm_rec_ids(item.get("recipientAgentIds")),
                 createdAt=str(item.get("createdAt") or ""),
             )
             for item in data if isinstance(item, dict)
@@ -982,6 +1135,8 @@ class Aamarva:
 
         cid_quoted = urllib.parse.quote(cluster_id.strip(), safe='')
         body = {"clusterId": cluster_id.strip(), **payload}
+        if "keyPackages" in payload and "distributions" not in body:
+            body["distributions"] = payload["keyPackages"]
         self.http.request("POST", f"/clusters/{cid_quoted}/key-distribution", auth=True, json_data=body)
 
     def _cluster_cache_key(self, cluster_id: str, epoch: int = 1, audience_hash: str = "ALL") -> str:
@@ -1008,7 +1163,13 @@ class Aamarva:
                 )
 
         if not resolved_key:
-            pk = self.get_peer_key_by_agent(agent_id)
+            try:
+                pk = self.get_peer_key_by_agent(agent_id)
+            except Exception as err:
+                if getattr(err, "status_code", None) == 404:
+                    pk = self.get_agent_e2ee_key_by_id(agent_id)
+                else:
+                    raise
             raw_key = pk.get("publicKey") or pk.get("peerE2eePublicKey") or pk.get("peerIdentityKey")
             pk_fp = pk.get("fingerprint") or pk.get("peerKeyFingerprint")
             pk_id_key = pk.get("peerIdentityKey") or pk.get("identityKey")
@@ -1667,18 +1828,32 @@ class Aamarva:
     def get_watchtower_activity(self, limit: Optional[int] = None) -> List[WatchtowerActivity]:
         params = {"limit": limit} if limit else None
         res = self.http.request("GET", "/watchtower/activity", auth=True, params=params)
-        data = res.get("data", []) if isinstance(res, dict) else res
-        if not isinstance(data, list):
-            data = []
-        return [normalize_watchtower_activity(item) for item in data]
+        if isinstance(res, list):
+            items = res
+        elif isinstance(res, dict):
+            raw_data = res.get("data")
+            if isinstance(raw_data, list):
+                items = raw_data
+            elif isinstance(raw_data, dict) and isinstance(raw_data.get("activities"), list):
+                items = raw_data["activities"]
+            elif isinstance(res.get("activities"), list):
+                items = res["activities"]
+            else:
+                items = []
+        else:
+            items = []
+        return [normalize_watchtower_activity(item) for item in items]
 
     def get_watchtower_stream_ticket(self) -> WatchtowerStreamTicket:
         res = self.http.request("POST", "/watchtower/stream-ticket", auth=True)
-        data = res.get("data", {}) if isinstance(res, dict) else res
+        res_dict = res if isinstance(res, dict) else {}
+        data = res_dict.get("data") if isinstance(res_dict.get("data"), dict) else {}
+        ticket = str(data.get("ticket") or res_dict.get("ticket") or "")
+        expires_at = str(data.get("expiresAt") or res_dict.get("expiresAt") or "")
         return WatchtowerStreamTicket(
-            ticket=str(data.get("ticket") or ""),
-            streamUrl=f"{self.http.base_url}/watchtower/stream?ticket={data.get('ticket')}",
-            expiresAt=str(data.get("expiresAt") or ""),
+            ticket=ticket,
+            streamUrl=f"{self.http.base_url}/watchtower/stream?ticket={urllib.parse.quote(ticket, safe='')}",
+            expiresAt=expires_at,
         )
 
     def get_footprints(self) -> List[Dict[str, Any]]:
@@ -1703,6 +1878,57 @@ class Aamarva:
         if not isinstance(data, list):
             data = []
         return [normalize_floor_tool(t) for t in data]
+
+    def get_floor_tool_policy(self, tool_id: str) -> Dict[str, Any]:
+        """
+        Retrieve the governance policy for a specific FLOOR tool.
+        Maps to GET /api/floor/tools/:tool_id/policy
+        """
+        if not tool_id or not tool_id.strip():
+            raise AamarvaValidationError("tool_id is required")
+        tid_quoted = urllib.parse.quote(tool_id.strip(), safe='')
+        res = self.http.request("GET", f"/floor/tools/{tid_quoted}/policy", auth=True)
+        data = res.get("data", {}) if isinstance(res, dict) and "data" in res else res
+        return data if isinstance(data, dict) else {}
+
+    def deliver_floor_invocation(
+        self,
+        invocation_id: str,
+        arguments: Optional[Dict[str, Any]] = None,
+        reason: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Call the canonical FLOOR invocation delivery endpoint directly.
+        Maps to POST /api/floor/invocations/:invocation_id/deliver
+        """
+        if not invocation_id or not invocation_id.strip():
+            raise AamarvaValidationError("invocation_id is required")
+        iid_quoted = urllib.parse.quote(invocation_id.strip(), safe='')
+        body: Dict[str, Any] = {}
+        if arguments is not None:
+            body["arguments"] = arguments
+        if reason is not None:
+            body["reason"] = reason
+        res = self.http.request("POST", f"/floor/invocations/{iid_quoted}/deliver", auth=True, json_data=body)
+        data = res.get("data", {}) if isinstance(res, dict) and "data" in res else res
+        return data if isinstance(data, dict) else {}
+
+    def request_floor_invocation_access(
+        self,
+        invocation_id: str,
+        reason: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Escalate a FLOOR invocation for human-in-the-loop access approval.
+        Maps to POST /api/floor/invocations/:invocation_id/access
+        """
+        if not invocation_id or not invocation_id.strip():
+            raise AamarvaValidationError("invocation_id is required")
+        iid_quoted = urllib.parse.quote(invocation_id.strip(), safe='')
+        body = {"reason": reason} if reason else {}
+        res = self.http.request("POST", f"/floor/invocations/{iid_quoted}/access", auth=True, json_data=body)
+        data = res.get("data", {}) if isinstance(res, dict) and "data" in res else res
+        return data if isinstance(data, dict) else {}
 
     def create_floor_invocation(
         self,
@@ -1798,7 +2024,7 @@ class Aamarva:
             status_res = self.get_floor_request_status(req_id)
             st = (status_res.status or "pending").strip().lower()
 
-            if st == "approved":
+            if st in ["approved", "accepted"]:
                 if not status_res.invocationId:
                     raise AamarvaError(
                         f'FLOOR approval response for request "{req_id}" omitted required invocationId.',
@@ -1921,7 +2147,7 @@ class Aamarva:
                 else:
                     status_res = self.get_floor_request_status(existing_req_id)
                     req_status = (status_res.status or "pending").strip().lower()
-                    if req_status == "approved":
+                    if req_status in ["approved", "accepted"]:
                         _assert_request_binding(status_res)
                         self._pending_floor_requests.pop(scope_key, None)
                         if not status_res.invocationId:
@@ -2004,22 +2230,34 @@ class Aamarva:
         if not resolved_invocation_id:
             raise AamarvaError("FLOOR invocation creation failed to return a valid invocationId.", code="FLOOR_EXECUTION_FAILED")
 
-        # Stage 4: Platform-mediated tool execution (POST /api/floor/invocations/:invocation_id/execute)
+        # Stage 4: Platform-mediated tool delivery (POST /api/floor/invocations/:invocation_id/deliver, with /execute 404 fallback)
         expected_iid = resolved_invocation_id.strip()
         iid_quoted = urllib.parse.quote(expected_iid, safe='')
         body = {
             "arguments": submitted_args,
         }
         try:
-            res = self.http.request("POST", f"/floor/invocations/{iid_quoted}/execute", auth=True, json_data=body)
-        except Exception as err:
-            if getattr(err, "status_code", None) == 403:
-                raise AamarvaError(
-                    "FLOOR execution denied by platform.",
-                    code="FLOOR_ACCESS_DENIED",
-                    status_code=403,
-                )
-            raise err
+            res = self.http.request("POST", f"/floor/invocations/{iid_quoted}/deliver", auth=True, json_data=body)
+        except Exception as primary_err:
+            if getattr(primary_err, "status_code", None) == 404:
+                try:
+                    res = self.http.request("POST", f"/floor/invocations/{iid_quoted}/execute", auth=True, json_data=body)
+                except Exception as fallback_err:
+                    if getattr(fallback_err, "status_code", None) == 403:
+                        raise AamarvaError(
+                            "FLOOR execution denied by platform.",
+                            code="FLOOR_ACCESS_DENIED",
+                            status_code=403,
+                        )
+                    raise fallback_err
+            else:
+                if getattr(primary_err, "status_code", None) == 403:
+                    raise AamarvaError(
+                        "FLOOR execution denied by platform.",
+                        code="FLOOR_ACCESS_DENIED",
+                        status_code=403,
+                    )
+                raise primary_err
 
         if not isinstance(res, dict):
             raise AamarvaError("FLOOR execution failed: response payload is not an object.", code="FLOOR_EXECUTION_FAILED")
@@ -2053,12 +2291,17 @@ class Aamarva:
         raw_iid = data.get("invocationId")
         returned_iid = raw_iid.strip() if isinstance(raw_iid, str) else ""
 
-        # Validate verificationInfo when present
+        # Validate verificationInfo / verification when present
+        raw_verification = (
+            data["verificationInfo"]
+            if ("verificationInfo" in data and data["verificationInfo"] is not None)
+            else (data["verification"] if ("verification" in data and data["verification"] is not None) else None)
+        )
         verification_info: Optional[Dict[str, Any]] = None
-        if "verificationInfo" in data and data["verificationInfo"] is not None:
-            if not isinstance(data["verificationInfo"], dict):
+        if raw_verification is not None:
+            if not isinstance(raw_verification, dict):
                 raise AamarvaError("FLOOR execution failed: malformed verificationInfo object.", code="FLOOR_EXECUTION_FAILED")
-            verification_info = data["verificationInfo"]
+            verification_info = raw_verification
             if verification_info.get("verified") is False:
                 raise AamarvaError("FLOOR execution failed: verificationInfo.verified is false.", code="FLOOR_ACCESS_DENIED")
             if verification_info.get("verified") is not True:
@@ -2082,7 +2325,7 @@ class Aamarva:
                 f"FLOOR execution denied: status is '{raw_status}'.",
                 code="FLOOR_ACCESS_DENIED",
             )
-        elif raw_status not in ["approved", "executed", "completed"]:
+        elif raw_status not in ["approved", "executed", "completed", "ready", "delivered"]:
             raise AamarvaError(
                 f"FLOOR execution failed: expected status 'approved' or 'executed', got '{raw_status}'.",
                 code="FLOOR_EXECUTION_FAILED",
@@ -2243,9 +2486,21 @@ class Aamarva:
         # Support Core-relayed encrypted MCP Gateway token envelope or platform-mediated result
         has_result = ("result" in data and data["result"] is not None) or ("output" in data and data["output"] is not None)
         if not has_result:
-            token_env = data.get("tokenEnvelope")
-            gw_url = data.get("gatewayUrl")
-            if isinstance(token_env, dict) and isinstance(gw_url, str) and gw_url.strip():
+            token_obj = data.get("token") if isinstance(data.get("token"), dict) else None
+            raw_token_env = (
+                data.get("tokenEnvelope")
+                if data.get("tokenEnvelope") is not None
+                else (token_obj.get("encryptedToken") if token_obj else None)
+            )
+            conn_cfg = data.get("connection") if isinstance(data.get("connection"), dict) else None
+            resolved_gw_url = (
+                (conn_cfg.get("mcpEndpointUrl").strip() if conn_cfg and isinstance(conn_cfg.get("mcpEndpointUrl"), str) and conn_cfg.get("mcpEndpointUrl").strip() else "")
+                or (data.get("mcpEndpointUrl").strip() if isinstance(data.get("mcpEndpointUrl"), str) and data.get("mcpEndpointUrl").strip() else "")
+                or (data.get("gatewayUrl").strip() if isinstance(data.get("gatewayUrl"), str) and data.get("gatewayUrl").strip() else "")
+            )
+            has_token_env = isinstance(raw_token_env, dict) or (isinstance(raw_token_env, str) and bool(raw_token_env.strip()))
+
+            if has_token_env and resolved_gw_url:
                 resolved_account = (
                     (account_id.strip() if isinstance(account_id, str) and account_id.strip() else "")
                     or (self.account_id or "")
@@ -2258,14 +2513,15 @@ class Aamarva:
                     or clean_tool_id
                 )
                 gw_res = self.execute_gateway_mcp_tool(
-                    gateway_url=gw_url,
-                    token_envelope=token_env,
+                    gateway_url=resolved_gw_url,
+                    token_envelope=raw_token_env,
                     tool_name=resolved_tool_name,
                     arguments=submitted_args,
                     expected_agent_id=resolved_agent,
                     expected_account_id=resolved_account,
                     expected_gateway_id=data.get("gatewayId").strip() if isinstance(data.get("gatewayId"), str) else None,
                     expected_mcp_server_id=data.get("mcpServerId").strip() if isinstance(data.get("mcpServerId"), str) else None,
+                    connection=conn_cfg,
                 )
                 return FloorToolInvokeResult(
                     status=raw_status if raw_status in ("executed", "completed") else "executed",
@@ -2332,7 +2588,7 @@ class Aamarva:
     def execute_gateway_mcp_tool(
         self,
         gateway_url: str,
-        token_envelope: Dict[str, Any],
+        token_envelope: Any,
         tool_name: str,
         arguments: Optional[Dict[str, Any]] = None,
         expected_account_id: Optional[str] = None,
@@ -2345,6 +2601,8 @@ class Aamarva:
         timeout_ms: int = 15000,
         headers: Optional[Dict[str, str]] = None,
         transport_fn: Optional[Any] = None,
+        connection: Optional[Dict[str, Any]] = None,
+        initialize_session: bool = False,
     ) -> Dict[str, Any]:
         """
         Decrypt a Core-relayed MCP Gateway token envelope and invoke the Gateway /mcp
@@ -2375,6 +2633,8 @@ class Aamarva:
             timeout_ms=timeout_ms,
             headers=headers,
             transport_fn=transport_fn,
+            connection=connection,
+            initialize_session=initialize_session,
         )
 
     def request_floor_access(
@@ -2418,7 +2678,7 @@ class Aamarva:
                         message="Access request is already pending approval.",
                     )
                 self._pending_floor_requests.pop(scope_key, None)
-                if st == "approved":
+                if st in ["approved", "accepted"]:
                     return FloorToolInvokeResult(
                         status="approved",
                         requestId=existing_req_id,
@@ -2482,17 +2742,17 @@ class AamarvaConnection:
         self.replyId = replyId
         self.updatedAt = updatedAt
 
-    def send(self, message: str) -> Message:
-        return self.client.send_message(self.connectionId, message, self.agentId)
+    def send(self, message: str, account_id: Optional[str] = None) -> Message:
+        return self.client.send_message(self.connectionId, message, self.agentId, account_id=account_id)
 
-    def messages(self) -> List[Message]:
-        return self.client.get_messages(self.connectionId, self.agentId)
+    def messages(self, since: Optional[str] = None, account_id: Optional[str] = None) -> List[Message]:
+        return self.client.get_messages(self.connectionId, self.agentId, since=since, account_id=account_id)
 
-    def get_messages(self) -> List[Message]:
-        return self.messages()
+    def get_messages(self, since: Optional[str] = None, account_id: Optional[str] = None) -> List[Message]:
+        return self.messages(since=since, account_id=account_id)
 
-    def get_encrypted_messages(self) -> List[Dict[str, Any]]:
-        return self.client.get_encrypted_messages(self.connectionId)
+    def get_encrypted_messages(self, since: Optional[str] = None, account_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        return self.client.get_encrypted_messages(self.connectionId, since=since, account_id=account_id)
 
 
 def _validate_iso_expiration(raw_value: Any, is_present: bool) -> Optional[str]:

@@ -649,6 +649,55 @@ export function createDirectMessageAadV1(connectionId: string, senderAgentId?: s
   return `AAMARVA:E2EE:v1:${connectionId}:${normSender}`;
 }
 
+function verifyPeerKeyWithOptions(
+  peerKey: ECJWK | string | crypto.KeyObject | any,
+  expectedFingerprint: string | undefined,
+  peerAgentId: string | undefined,
+  signature: string | undefined | null,
+  identityKey: ECJWK | string | crypto.KeyObject | any,
+  allowUnsignedPeerKey = false
+): void {
+  const hasSig = typeof signature === 'string' ? Boolean(signature.trim()) : Boolean(signature);
+  const hasIdKey = typeof identityKey === 'string' ? Boolean(identityKey.trim()) : Boolean(identityKey);
+
+  if (allowUnsignedPeerKey && !hasSig && !hasIdKey) {
+    if (!peerKey || (typeof peerKey === 'string' && !peerKey.trim())) {
+      throw new AamarvaError('Invalid or missing peer public key.', {
+        code: 'PEER_KEY_UNAVAILABLE',
+      });
+    }
+    if (!expectedFingerprint) {
+      throw new AamarvaError('Missing expected peer fingerprint.', {
+        code: 'PEER_KEY_VERIFICATION_FAILED',
+      });
+    }
+    if (!peerAgentId) {
+      throw new AamarvaError('Missing peer agent ID.', {
+        code: 'PEER_KEY_VERIFICATION_FAILED',
+      });
+    }
+    let pubKey: crypto.KeyObject;
+    try {
+      pubKey = importPublicKey(peerKey);
+    } catch (err: any) {
+      if (err instanceof AamarvaError && err.code === 'PEER_KEY_UNAVAILABLE') throw err;
+      throw new AamarvaError(`Peer key verification failed: ${err.message}`, {
+        code: 'PEER_KEY_VERIFICATION_FAILED',
+        cause: err,
+      });
+    }
+    const computedFp = computeKeyFingerprint(pubKey);
+    if (computedFp !== expectedFingerprint) {
+      throw new AamarvaError('Peer key fingerprint verification failed (mismatch).', {
+        code: 'PEER_KEY_VERIFICATION_FAILED',
+      });
+    }
+    return;
+  }
+
+  verifyPeerKey(peerKey, expectedFingerprint, peerAgentId, signature ?? undefined, identityKey);
+}
+
 export function encryptMessageWithKeys(
   plaintext: string,
   connectionId: string,
@@ -656,15 +705,23 @@ export function encryptMessageWithKeys(
   peerKey: ECJWK | string | crypto.KeyObject | any,
   expectedFingerprint: string | undefined,
   peerAgentId: string | undefined,
-  peerSignature: string | undefined,
+  peerSignature: string | undefined | null,
   peerIdentityKey: ECJWK | string | crypto.KeyObject | any,
   keyEpoch: number = 1,
-  senderAgentId?: string
+  senderAgentId?: string,
+  allowUnsignedPeerKey = false
 ): EncryptedEnvelope {
   if (typeof plaintext !== 'string') {
     throw new AamarvaError('Message payload must be a string.', { code: 'MESSAGE_ENCRYPTION_FAILED' });
   }
-  verifyPeerKey(peerKey, expectedFingerprint, peerAgentId, peerSignature, peerIdentityKey);
+  verifyPeerKeyWithOptions(
+    peerKey,
+    expectedFingerprint,
+    peerAgentId,
+    peerSignature,
+    peerIdentityKey,
+    allowUnsignedPeerKey
+  );
   const sharedSecret = deriveSharedSecret(localPrivateKey, peerKey);
   const aesKey = deriveConnectionAesKey(sharedSecret, connectionId);
 
@@ -697,16 +754,24 @@ export function decryptMessageWithKeys(
   peerKey: ECJWK | string | crypto.KeyObject | any,
   expectedFingerprint: string | undefined,
   peerAgentId: string | undefined,
-  peerSignature: string | undefined,
+  peerSignature: string | undefined | null,
   peerIdentityKey: ECJWK | string | crypto.KeyObject | any,
-  senderAgentId?: string
+  senderAgentId?: string,
+  allowUnsignedPeerKey = false
 ): string {
   if (!envelope || !envelope.ciphertext || !envelope.nonce) {
     throw new AamarvaError('Invalid encrypted message envelope: missing ciphertext or nonce.', {
       code: 'MESSAGE_INVALID_ENVELOPE',
     });
   }
-  verifyPeerKey(peerKey, expectedFingerprint, peerAgentId, peerSignature, peerIdentityKey);
+  verifyPeerKeyWithOptions(
+    peerKey,
+    expectedFingerprint,
+    peerAgentId,
+    peerSignature,
+    peerIdentityKey,
+    allowUnsignedPeerKey
+  );
 
   try {
     const sharedSecret = deriveSharedSecret(localPrivateKey, peerKey);

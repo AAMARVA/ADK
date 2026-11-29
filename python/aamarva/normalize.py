@@ -46,6 +46,7 @@ def normalize_agent(raw: Any) -> Agent:
     updated_at = raw.get("updatedAt")
     master_id = extract_master_id(raw)
     
+    account_id = raw.get("accountId") or raw.get("account_id") or raw.get("userId") or raw.get("user_id")
     return Agent(
         agentId=agent_id,
         name=name,
@@ -55,6 +56,7 @@ def normalize_agent(raw: Any) -> Agent:
         avatar=raw.get("avatar"),
         avatarUrl=raw.get("avatarUrl") or raw.get("avatar_url"),
         masterId=master_id,
+        accountId=account_id.strip() if isinstance(account_id, str) and account_id.strip() else None,
         slaveIds=raw.get("slaveIds") or raw.get("slave_ids"),
         createdAt=created_at if isinstance(created_at, str) else None,
         updatedAt=updated_at if isinstance(updated_at, str) else None,
@@ -75,7 +77,12 @@ def normalize_connection(raw: Any, current_agent_id: Optional[str] = None) -> Co
         peer_agent_id = str(raw.get("receiverAgentId"))
             
     connection_id = str(raw.get("connectionId") or raw.get("id") or "")
-    connected_agent_name = raw.get("connectedAgentName") or raw.get("connected_agent_name")
+    connected_agent_name = (
+        raw.get("connectedAgentName")
+        or raw.get("connected_agent_name")
+        or raw.get("agentName")
+        or raw.get("agent_name")
+    )
     status = raw.get("status") or "active"
     created_at = raw.get("createdAt") or datetime.datetime.now(datetime.timezone.utc).isoformat()
     updated_at = raw.get("updatedAt")
@@ -209,10 +216,10 @@ def normalize_watchtower_activity(raw: Any) -> WatchtowerActivity:
 
     return WatchtowerActivity(
         id=str(raw.get("id") or raw.get("activityId") or raw.get("activity_id") or ""),
-        type=str(raw.get("type") or raw.get("eventType") or "unknown"),
-        summary=str(raw.get("summary") or raw.get("description") or ""),
+        type=str(raw.get("type") or raw.get("eventType") or "event"),
+        summary=str(raw.get("summary") or raw.get("text") or raw.get("description") or raw.get("message") or raw.get("action") or ""),
         timestamp=str(raw.get("timestamp") or raw.get("createdAt") or datetime.datetime.now(datetime.timezone.utc).isoformat()),
-        actorAgentId=raw.get("actorAgentId") or raw.get("actor_agent_id"),
+        actorAgentId=raw.get("actorAgentId") or raw.get("actor_agent_id") or raw.get("agentId") or raw.get("agent_id"),
         targetAgentId=raw.get("targetAgentId") or raw.get("target_agent_id"),
         details=raw.get("details") if isinstance(raw.get("details"), dict) else None,
     )

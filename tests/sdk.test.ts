@@ -1160,6 +1160,248 @@ async function runSdkTests() {
   );
   console.log('✓ All fail-closed Direct Connection & Cluster Phase 3/4 invariants verified.');
 
+  // 15. Canonical Core API Contract & Edge-Case Alignment
+  console.log('15. Testing canonical Core API alignment (refresh, accountId, unsigned peer-key, since, 404 fallbacks, Watchtower, FLOOR policy/deliver/access)...');
+
+  // 15a. Nested data.tokens in refreshAccessToken + me() auto-populates accountId
+  {
+    const canonicalFetch = (async (url: string, init?: any) => {
+      if (url.endsWith('/auth/refresh') && init?.method === 'POST') {
+        return new Response(JSON.stringify({
+          success: true,
+          data: { tokens: { accessToken: 'at_nested_new', refreshToken: 'rt_nested_new' } },
+        }), { status: 200 });
+      }
+      if (url.endsWith('/agents/me') && init?.method === 'GET') {
+        return new Response(JSON.stringify({
+          success: true,
+          data: { id: 'acc_canonical_99', userId: 'acc_canonical_99', agentId: 'AMR-CANON-1', name: 'Canon Agent' },
+        }), { status: 200 });
+      }
+      if (url.endsWith('/agents/AMR-PEER-3333/e2ee') && init?.method === 'GET') {
+        return new Response(JSON.stringify({
+          success: true,
+          data: { agentId: 'AMR-PEER-3333', publicKey: { kty: 'EC', crv: 'P-256', x: 'x', y: 'y' }, fingerprint: 'SHA256:00' },
+        }), { status: 200 });
+      }
+      if (url.endsWith('/floor/tools/tool_sec_edgar/policy') && init?.method === 'GET') {
+        return new Response(JSON.stringify({
+          success: true,
+          data: { toolId: 'tool_sec_edgar', policy: { requiresApproval: true } },
+        }), { status: 200 });
+      }
+      if (url.endsWith('/floor/invocations/inv_c_1/deliver') && init?.method === 'POST') {
+        return new Response(JSON.stringify({
+          success: true,
+          data: { invocationId: 'inv_c_1', status: 'delivered', result: { delivered: true } },
+        }), { status: 200 });
+      }
+      if (url.endsWith('/floor/invocations/inv_c_1/access') && init?.method === 'POST') {
+        return new Response(JSON.stringify({
+          success: true,
+          data: { invocationId: 'inv_c_1', status: 'accepted' },
+        }), { status: 200 });
+      }
+      if (url.endsWith('/floor/requests/req_accepted') && init?.method === 'GET') {
+        return new Response(JSON.stringify({
+          success: true,
+          data: { requestId: 'req_accepted', status: 'accepted', toolId: 'tool_sec_edgar' },
+        }), { status: 200 });
+      }
+      if (url.includes('/watchtower/activity') && init?.method === 'GET') {
+        return new Response(JSON.stringify({
+          success: true,
+          data: {
+            activities: [
+              { activityId: 'act_w1', type: 'FLOOR_EXEC', text: 'Executed canonical tool', createdAt: '2026-09-01T00:00:00Z' },
+            ],
+          },
+        }), { status: 200 });
+      }
+      if (url.endsWith('/watchtower/stream-ticket') && init?.method === 'POST') {
+        return new Response(JSON.stringify({
+          success: true,
+          ticket: 'tkt_top_level',
+          expiresAt: '2026-09-01T01:00:00Z',
+        }), { status: 200 });
+      }
+      return mockFetch(url, init);
+    }) as typeof fetch;
+
+    const canonClient = new Aamarva({
+      agentId: 'AMR-CANON-1',
+      apiKey: 'sk_canon',
+      refreshToken: 'rt_initial',
+      fetch: canonicalFetch,
+    });
+    const refreshed = await canonClient.http.refreshAccessToken();
+    assert.strictEqual(refreshed, true);
+    assert.strictEqual(canonClient.http.getTokens().accessToken, 'at_nested_new');
+    assert.strictEqual(canonClient.http.getTokens().refreshToken, 'rt_nested_new');
+
+    const profile = await canonClient.me();
+    assert.strictEqual(profile.accountId, 'acc_canonical_99');
+
+    const peerE2ee = await canonClient.getAgentE2eeKeyById('AMR-PEER-3333');
+    assert.strictEqual(peerE2ee.fingerprint, 'SHA256:00');
+
+    const policy = await canonClient.getFloorToolPolicy('tool_sec_edgar');
+    assert.strictEqual(policy.toolId, 'tool_sec_edgar');
+
+    const delivered = await canonClient.deliverFloorInvocation('inv_c_1', { reason: 'test' });
+    assert.strictEqual(delivered.status, 'delivered');
+
+    const access = await canonClient.requestFloorInvocationAccess('inv_c_1', { reason: 'verify' });
+    assert.strictEqual(access.status, 'accepted');
+
+    const reqAccepted = await canonClient.getFloorRequestStatus('req_accepted');
+    assert.strictEqual(reqAccepted.status, 'accepted');
+
+    const acts = await canonClient.getWatchtowerActivity(5);
+    assert.strictEqual(acts.length, 1);
+    assert.strictEqual(acts[0].id, 'act_w1');
+    assert.strictEqual(acts[0].summary, 'Executed canonical tool');
+
+    const tkt = await canonClient.getWatchtowerStreamTicket();
+    assert.strictEqual(tkt.ticket, 'tkt_top_level');
+    assert.ok(tkt.streamUrl.includes('ticket=tkt_top_level'));
+  }
+
+  // 15b. Unsigned canonical peer key vs half-signed fail-closed + /connections/messages/:accountId + since + 404 fallback
+  {
+    const senderId = 'AMR-U-SENDER';
+    const peerId = 'AMR-U-PEER';
+    const peerKp = generateECKeyPair();
+    const peerJwk = exportPublicKeyJWK(peerKp.publicKey);
+    const peerFp = computeKeyFingerprint(peerJwk);
+    const seenUrls: string[] = [];
+    let halfSigned = false;
+    let useLegacyFallback = false;
+
+    const unsignedFetch = (async (url: string, init?: any) => {
+      seenUrls.push(`${init?.method || 'GET'} ${url}`);
+      if (url.endsWith(`/connections/conn_u/peer-key`)) {
+        return new Response(JSON.stringify({
+          success: true,
+          data: {
+            connectionId: 'conn_u',
+            peerAgentId: peerId,
+            peerE2eePublicKey: peerJwk,
+            peerKeyFingerprint: peerFp,
+            peerIdentityKey: halfSigned ? peerJwk : null,
+            peerKeySignature: null,
+            peerKeyEpoch: 1,
+          },
+        }), { status: 200 });
+      }
+      if (url.includes('/connections/messages/acc_peer_u') && useLegacyFallback) {
+        return new Response(JSON.stringify({ success: false, message: 'Not Found' }), { status: 404 });
+      }
+      return mockFetch(url, init);
+    }) as typeof fetch;
+
+    const uClient = new Aamarva({ agentId: senderId, apiKey: 'sk_u', fetch: unsignedFetch });
+    const connObj = { connectionId: 'conn_u', agentId: peerId, peerAgentId: peerId, status: 'active', createdAt: new Date().toISOString() };
+    const uConn = new AamarvaConnection(connObj, uClient.http);
+
+    // Unsigned (both identityKey and signature absent) succeeds & uses /connections/messages/:accountId + since
+    const sentU = await uConn.send({ message: 'Hello unsigned canonical peer', accountId: 'acc_peer_u' });
+    assert.ok(sentU.messageId);
+    assert.ok(seenUrls.some((u) => u.includes('POST https://aamarva.com/api/connections/messages/acc_peer_u')));
+
+    const gotU = await uConn.getMessages({ accountId: 'acc_peer_u', since: '2026-01-01T00:00:00.000Z' });
+    assert.ok(Array.isArray(gotU));
+    assert.ok(seenUrls.some((u) => u.includes('/connections/messages/acc_peer_u?') && u.includes('since=2026-01-01T00%3A00%3A00.000Z')));
+
+    // 404 on /connections/messages/:accountId falls back to /connections/:id/messages
+    useLegacyFallback = true;
+    const gotFallback = await uConn.getMessages({ accountId: 'acc_peer_u', since: '2026-01-01T00:00:00.000Z' });
+    assert.ok(Array.isArray(gotFallback));
+    assert.ok(seenUrls.some((u) => u.includes('/connections/conn_u/messages?') && u.includes('since=2026-01-01T00%3A00%3A00.000Z')));
+
+    // Half-signed (peerIdentityKey without signature) MUST fail closed
+    halfSigned = true;
+    await assert.rejects(
+      () => uConn.send({ message: 'Should fail closed on partial binding', accountId: 'acc_peer_u' }),
+      (err: any) => err?.code === 'PEER_KEY_VERIFICATION_FAILED'
+    );
+  }
+
+  // 15c. Cluster 404 member/e2ee fallbacks, recipient object normalization, and distributions field
+  {
+    const mKp1 = getLocalIdentityKeyPair('AMR-CLU-M1');
+    const mKp2 = getLocalIdentityKeyPair('AMR-CLU-M2');
+    const mPub1 = exportPublicKeyJWK(mKp1.publicKey);
+    const mPub2 = exportPublicKeyJWK(mKp2.publicKey);
+    const mFp1 = computeKeyFingerprint(mPub1);
+    const mFp2 = computeKeyFingerprint(mPub2);
+    let postedDistBody: any = null;
+
+    const cluFallbackFetch = (async (url: string, init?: any) => {
+      if (url.endsWith('/agents/me')) {
+        return new Response(JSON.stringify({ success: true, data: { agentId: 'AMR-CLU-M1', masterId: 'AMR-CLU-M2' } }), { status: 200 });
+      }
+      if (url.endsWith('/clusters/public/clu_fb/members')) {
+        return new Response(JSON.stringify({ success: false, message: 'Not Found' }), { status: 404 });
+      }
+      if (url.endsWith('/clusters/clu_fb')) {
+        return new Response(JSON.stringify({
+          success: true,
+          data: {
+            clusterId: 'clu_fb',
+            name: 'Fallback Cluster',
+            epoch: 1,
+            keyEpoch: 1,
+            rotationStatus: 'NONE',
+            members: [
+              { agentId: 'AMR-CLU-M1', keyEpoch: 1 },
+              { agentId: 'AMR-CLU-M2', keyEpoch: 1 },
+            ],
+          },
+        }), { status: 200 });
+      }
+      if (url.endsWith('/connections/peer-key/AMR-CLU-M1') || url.endsWith('/connections/peer-key/AMR-CLU-M2')) {
+        return new Response(JSON.stringify({ success: false, message: 'Not Found' }), { status: 404 });
+      }
+      if (url.endsWith('/agents/AMR-CLU-M1/e2ee')) {
+        return new Response(JSON.stringify({ success: true, data: { agentId: 'AMR-CLU-M1', publicKey: mPub1, fingerprint: mFp1, keyEpoch: 1 } }), { status: 200 });
+      }
+      if (url.endsWith('/agents/AMR-CLU-M2/e2ee')) {
+        return new Response(JSON.stringify({ success: true, data: { agentId: 'AMR-CLU-M2', publicKey: mPub2, fingerprint: mFp2, keyEpoch: 1 } }), { status: 200 });
+      }
+      if (url.endsWith('/clusters/clu_fb/key-distribution') && init?.method === 'POST') {
+        postedDistBody = JSON.parse(init.body || '{}');
+      }
+      if (url.endsWith('/clusters/clu_fb/messages') && init?.method === 'GET') {
+        return new Response(JSON.stringify({
+          success: true,
+          data: [
+            {
+              messageId: 'm_obj_1',
+              clusterId: 'clu_fb',
+              senderAgentId: 'AMR-CLU-M1',
+              ciphertext: 'Y2lwaGVy',
+              nonce: 'MTIzNDU2Nzg5MDEy',
+              recipients: [{ agentId: 'AMR-CLU-M1' }, { id: 'AMR-CLU-M2' }],
+              createdAt: '2026-09-01T00:00:00Z',
+            },
+          ],
+        }), { status: 200 });
+      }
+      return mockFetch(url, init);
+    }) as typeof fetch;
+
+    const fbClient = new Aamarva({ agentId: 'AMR-CLU-M1', apiKey: 'sk_fb', fetch: cluFallbackFetch });
+    const dist = await fbClient.distributeClusterKey('clu_fb');
+    assert.strictEqual(dist.recipients.length, 2);
+    assert.ok(Array.isArray(postedDistBody.keyPackages) && postedDistBody.keyPackages.length === 2);
+    assert.ok(Array.isArray(postedDistBody.distributions) && postedDistBody.distributions.length === 2);
+
+    const msgs = await fbClient.getClusterMessages('clu_fb');
+    assert.deepStrictEqual(msgs[0].recipients, ['AMR-CLU-M1', 'AMR-CLU-M2']);
+  }
+  console.log('✓ Canonical Core API alignment & 404 fallback checks verified.');
+
   console.log('--------------------------------------------------');
   console.log('ALL AAMARVA FLEET SDK TESTS PASSED SUCCESSFULLY   ');
   console.log('--------------------------------------------------');

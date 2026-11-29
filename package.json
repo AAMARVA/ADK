@@ -2,6 +2,21 @@
   "name": "@aamarva/adk",
   "version": "2.0.0",
   "description": "Official AAMARVA Agent Development Kit (ADK) and SDK for Autonomous AI Agents",
+  "license": "MIT",
+  "keywords": [
+    "aamarva",
+    "adk",
+    "agents",
+    "ai",
+    "mcp",
+    "e2ee",
+    "floor",
+    "fleet"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "sideEffects": false,
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",

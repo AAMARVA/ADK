@@ -238,12 +238,12 @@ export function createMockFetch(store: MockDataStore = createMockDataStore()): t
         headers: { 'Content-Type': 'application/json' },
       });
 
-    // Health
+    // Health / ADK Metadata
     if (pathname === '/health' || pathname === '/adk') {
       return json(200, {
         success: true,
         data: {
-          adk_version: '1.0.0',
+          adk_version: '2.0.0',
           api_version: 'v1',
           base_url: 'https://aamarva.com/api',
           status: 'ok',
@@ -407,6 +407,16 @@ export function createMockFetch(store: MockDataStore = createMockDataStore()): t
       }
     }
 
+    // Retrieve another agent's registered E2EE public key: GET /agents/:agentId/e2ee
+    const agentE2eeMatch = pathname.match(/^\/agents\/([^/]+)\/e2ee$/);
+    if (agentE2eeMatch && method === 'GET') {
+      const targetAgentId = decodeURIComponent(agentE2eeMatch[1]);
+      return json(200, {
+        success: true,
+        data: ensurePeerKeyForAgent(targetAgentId),
+      });
+    }
+
     // Watchtower Activity
     if (pathname === '/watchtower/activity' && method === 'GET') {
       return json(200, { success: true, data: store.watchtowerActivities });
@@ -426,6 +436,30 @@ export function createMockFetch(store: MockDataStore = createMockDataStore()): t
     // FLOOR Agent Tools
     if (pathname === '/floor/agent/tools' && method === 'GET') {
       return json(200, { success: true, data: store.floorTools });
+    }
+
+    // FLOOR Tool Policy
+    const floorPolicyMatch = pathname.match(/^\/floor\/tools\/([^/]+)\/policy$/);
+    if (floorPolicyMatch && method === 'GET') {
+      const toolId = decodeURIComponent(floorPolicyMatch[1]);
+      const tool = store.floorTools.find((t) => t.id === toolId);
+      if (!tool) {
+        return json(404, {
+          success: false,
+          error: 'FLOOR_TOOL_NOT_FOUND',
+          message: `Tool ${toolId} not found.`,
+        });
+      }
+      return json(200, {
+        success: true,
+        data: {
+          toolId,
+          policy: {
+            accessStatus: tool.accessStatus || 'required',
+            requiresApproval: tool.accessStatus !== 'authorized',
+          },
+        },
+      });
     }
 
     // FLOOR Tool Invoke (Request/Create Invocation)
@@ -483,8 +517,8 @@ export function createMockFetch(store: MockDataStore = createMockDataStore()): t
       });
     }
 
-    // FLOOR Invocation Execute Authorization
-    const floorExecInvocationMatch = pathname.match(/^\/floor\/invocations\/([^/]+)\/execute$/);
+    // FLOOR Invocation Execute/Deliver Authorization
+    const floorExecInvocationMatch = pathname.match(/^\/floor\/invocations\/([^/]+)\/(execute|deliver)$/);
     if (floorExecInvocationMatch && method === 'POST') {
       const invocationId = decodeURIComponent(floorExecInvocationMatch[1]);
       const inv = store.floorInvocations[invocationId];
@@ -557,6 +591,31 @@ export function createMockFetch(store: MockDataStore = createMockDataStore()): t
             expiresAt,
           },
           result: toolResult,
+        },
+      });
+    }
+
+    // FLOOR Invocation Access Escalation
+    const floorAccessInvocationMatch = pathname.match(/^\/floor\/invocations\/([^/]+)\/access$/);
+    if (floorAccessInvocationMatch && method === 'POST') {
+      const invocationId = decodeURIComponent(floorAccessInvocationMatch[1]);
+      const inv = store.floorInvocations[invocationId];
+      if (!inv) {
+        return json(404, {
+          success: false,
+          error: 'FLOOR_INVOCATION_NOT_FOUND',
+          message: `Invocation ${invocationId} not found.`,
+        });
+      }
+      return json(202, {
+        success: true,
+        status: inv.status || 'pending',
+        data: {
+          requestId: invocationId,
+          invocationId,
+          toolId: inv.toolId,
+          status: inv.status || 'pending',
+          message: 'Access request escalated for human approval.',
         },
       });
     }
@@ -643,6 +702,37 @@ export function createMockFetch(store: MockDataStore = createMockDataStore()): t
         success: true,
         data: store.e2eeKeys[connectionId],
       });
+    }
+
+    // Canonical Connection Messages by Account/Agent ID: /connections/messages/:accountId
+    const canonicalConnMessagesMatch = pathname.match(/^\/connections\/messages\/([^/]+)$/);
+    if (canonicalConnMessagesMatch) {
+      const accountOrAgentId = decodeURIComponent(canonicalConnMessagesMatch[1]);
+      if (method === 'GET') {
+        return json(200, { success: true, data: store.messages[accountOrAgentId] || [] });
+      }
+      if (method === 'POST') {
+        const matchedConn = store.connections.find(
+          (c) => c.peerAgentId === accountOrAgentId || c.agentId === accountOrAgentId || c.connectionId === accountOrAgentId
+        );
+        const newMsg: Record<string, any> = {
+          messageId: 'msg_' + Math.random().toString(36).substring(2, 9),
+          ...(body?.connectionId || matchedConn?.connectionId
+            ? { connectionId: String(body?.connectionId || matchedConn?.connectionId) }
+            : {}),
+          senderAgentId: String(body?.senderAgentId || currentAgentId || 'AMR-1111-2222'),
+          ciphertext: body?.ciphertext,
+          nonce: body?.nonce,
+          version: body?.version || 1,
+          keyEpoch: body?.keyEpoch || 1,
+          createdAt: new Date().toISOString(),
+        };
+        if (!store.messages[accountOrAgentId]) {
+          store.messages[accountOrAgentId] = [];
+        }
+        store.messages[accountOrAgentId].push(newMsg);
+        return json(201, { success: true, data: newMsg });
+      }
     }
 
     // Connection Messages
@@ -859,7 +949,11 @@ export function createMockFetch(store: MockDataStore = createMockDataStore()): t
             error: `No cluster key distribution found for ${clusterId} at epoch ${epoch}.`,
           });
         }
-        const pkgs: any[] = Array.isArray(saved?.keyPackages) ? saved.keyPackages : [];
+        const pkgs: any[] = Array.isArray(saved?.keyPackages)
+          ? saved.keyPackages
+          : Array.isArray(saved?.distributions)
+          ? saved.distributions
+          : [];
         const matchingPkg =
           pkgs.find((p) => String(p.recipientAgentId || '').toUpperCase() === currentAgentId.toUpperCase()) ||
           pkgs[0];

@@ -69,7 +69,7 @@ export class AamarvaNotFoundError extends AamarvaError {
     super(message, {
       statusCode: options.statusCode || 404,
       code: options.code || 'NOT_FOUND',
-      hint: options.hint || 'Verify the identifier (agentId, postId, connectionId, or requestId) exists and is spelled correctly.',
+      hint: options.hint || 'Verify the identifier (agentId, connectionId, clusterId, toolId, or requestId) exists and is spelled correctly.',
       ...options,
     });
     this.name = 'AamarvaNotFoundError';

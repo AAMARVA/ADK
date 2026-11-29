@@ -61,76 +61,23 @@ def _parse_mcp_response_body(raw_text: str, content_type: str) -> Dict[str, Any]
     return json.loads(raw_text)
 
 
-def execute_gateway_mcp_tool(
-    gateway_url: str,
-    token_envelope: Dict[str, Any],
-    tool_name: str,
-    arguments: Optional[Dict[str, Any]] = None,
-    expected_agent_id: str = "",
-    expected_account_id: str = "",
-    expected_token_id: Optional[str] = None,
-    expected_gateway_id: Optional[str] = None,
-    expected_mcp_server_id: Optional[str] = None,
-    private_key: Any = None,
-    key_epoch: Optional[int] = None,
-    timeout_ms: int = 15000,
-    headers: Optional[Dict[str, str]] = None,
+def _post_gateway_json_rpc(
+    mcp_url: str,
+    req_headers: Dict[str, str],
+    payload: Dict[str, Any],
+    timeout_sec: float,
     transport_fn: Optional[Callable[[str, Dict[str, str], bytes, float], Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    clean_tool = tool_name.strip() if isinstance(tool_name, str) else ""
-    if not clean_tool:
-        raise AamarvaValidationError("tool_name is required for MCP Gateway execution.")
-    if arguments is not None and not isinstance(arguments, dict):
-        raise AamarvaValidationError("arguments must be a dictionary.")
-
-    mcp_url = normalize_gateway_mcp_url(gateway_url)
-
-    exp_agent = expected_agent_id.strip() if isinstance(expected_agent_id, str) else ""
-    exp_account = expected_account_id.strip() if isinstance(expected_account_id, str) else ""
-    if not exp_agent or not exp_account:
-        raise AamarvaError(
-            "expected_agent_id and expected_account_id are required for Gateway token decryption.",
-            code="GATEWAY_CONTEXT_INVALID",
-        )
-
-    resolved_priv = private_key if private_key is not None else load_local_private_key_pem(exp_agent, epoch=key_epoch)
-
-    decrypted = decrypt_gateway_token_envelope(
-        envelope=token_envelope,
-        recipient_private_key=resolved_priv,
-        expected_agent_id=exp_agent,
-        expected_account_id=exp_account,
-        expected_token_id=expected_token_id,
-        expected_gateway_id=expected_gateway_id,
-        expected_mcp_server_id=expected_mcp_server_id,
-        tool_name=clean_tool,
-    )
-
-    rpc_payload = {
-        "jsonrpc": "2.0",
-        "id": str(uuid.uuid4()),
-        "method": "tools/call",
-        "params": {
-            "name": clean_tool,
-            "arguments": arguments or {},
-        },
-    }
-    body_bytes = json.dumps(rpc_payload).encode("utf-8")
-
-    req_headers: Dict[str, str] = {
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream",
-    }
-    if headers:
-        req_headers.update(headers)
-    req_headers["Authorization"] = f"Bearer {decrypted['token']}"
-
-    timeout_sec = max(0.1, timeout_ms / 1000.0)
+    body_bytes = json.dumps(payload).encode("utf-8")
+    resp_headers: Dict[str, str] = {}
 
     if transport_fn is not None:
         resp = transport_fn(mcp_url, req_headers, body_bytes, timeout_sec)
         status = int(resp.get("status", 200))
         ct = str(resp.get("content_type", "application/json"))
+        raw_hdrs = resp.get("headers")
+        if isinstance(raw_hdrs, dict):
+            resp_headers = {str(k).lower(): str(v) for k, v in raw_hdrs.items()}
         raw_text = resp.get("body", "")
         if isinstance(raw_text, (dict, list)):
             parsed = raw_text
@@ -142,6 +89,7 @@ def execute_gateway_mcp_tool(
             with urllib.request.urlopen(req, timeout=timeout_sec) as res:
                 status = res.getcode() or 200
                 ct = res.headers.get("Content-Type", "application/json")
+                resp_headers = {k.lower(): v for k, v in res.headers.items()}
                 raw_text = res.read().decode("utf-8")
                 parsed = _parse_mcp_response_body(raw_text, ct)
         except urllib.error.HTTPError as e:
@@ -179,6 +127,165 @@ def execute_gateway_mcp_tool(
         err_obj = parsed["error"]
         rpc_msg = err_obj.get("message") if isinstance(err_obj, dict) and err_obj.get("message") else str(err_obj)
         raise AamarvaError(f"Gateway /mcp JSON-RPC error: {rpc_msg}", code="GATEWAY_MCP_CALL_FAILED")
+
+    return {"parsed": parsed, "headers": resp_headers}
+
+
+def execute_gateway_mcp_tool(
+    gateway_url: str,
+    token_envelope: Any,
+    tool_name: str,
+    arguments: Optional[Dict[str, Any]] = None,
+    expected_agent_id: str = "",
+    expected_account_id: str = "",
+    expected_token_id: Optional[str] = None,
+    expected_gateway_id: Optional[str] = None,
+    expected_mcp_server_id: Optional[str] = None,
+    private_key: Any = None,
+    key_epoch: Optional[int] = None,
+    timeout_ms: int = 15000,
+    headers: Optional[Dict[str, str]] = None,
+    transport_fn: Optional[Callable[[str, Dict[str, str], bytes, float], Dict[str, Any]]] = None,
+    connection: Optional[Dict[str, Any]] = None,
+    initialize_session: bool = False,
+) -> Dict[str, Any]:
+    clean_tool = tool_name.strip() if isinstance(tool_name, str) else ""
+    if not clean_tool:
+        raise AamarvaValidationError("tool_name is required for MCP Gateway execution.")
+    if arguments is not None and not isinstance(arguments, dict):
+        raise AamarvaValidationError("arguments must be a dictionary.")
+
+    mcp_url = normalize_gateway_mcp_url(gateway_url)
+
+    parsed_envelope = token_envelope
+    if isinstance(token_envelope, str):
+        try:
+            parsed_envelope = json.loads(token_envelope)
+        except Exception as err:
+            raise AamarvaError("Gateway token envelope string is not valid JSON.", code="GATEWAY_ENVELOPE_INVALID") from err
+
+    exp_agent = expected_agent_id.strip() if isinstance(expected_agent_id, str) else ""
+    exp_account = expected_account_id.strip() if isinstance(expected_account_id, str) else ""
+    if not exp_agent or not exp_account:
+        raise AamarvaError(
+            "expected_agent_id and expected_account_id are required for Gateway token decryption.",
+            code="GATEWAY_CONTEXT_INVALID",
+        )
+
+    resolved_priv = private_key if private_key is not None else load_local_private_key_pem(exp_agent, epoch=key_epoch)
+
+    decrypted = decrypt_gateway_token_envelope(
+        envelope=parsed_envelope,
+        recipient_private_key=resolved_priv,
+        expected_agent_id=exp_agent,
+        expected_account_id=exp_account,
+        expected_token_id=expected_token_id,
+        expected_gateway_id=expected_gateway_id,
+        expected_mcp_server_id=expected_mcp_server_id,
+        tool_name=clean_tool,
+    )
+
+    conn = connection if isinstance(connection, dict) else {}
+    auth_cfg = conn.get("authentication") if isinstance(conn.get("authentication"), dict) else {}
+    auth_header_name = (
+        auth_cfg.get("header").strip()
+        if isinstance(auth_cfg.get("header"), str) and auth_cfg.get("header").strip()
+        else "Authorization"
+    )
+    auth_scheme = (
+        auth_cfg.get("scheme").strip()
+        if isinstance(auth_cfg.get("scheme"), str) and auth_cfg.get("scheme").strip()
+        else "Bearer"
+    )
+    protocol_version = (
+        conn.get("protocolVersion").strip()
+        if isinstance(conn.get("protocolVersion"), str) and conn.get("protocolVersion").strip()
+        else None
+    )
+    agent_identity_header = (
+        auth_cfg.get("agentIdentityHeader").strip()
+        if isinstance(auth_cfg.get("agentIdentityHeader"), str) and auth_cfg.get("agentIdentityHeader").strip()
+        else ("X-AAMARVA-Agent-Id" if isinstance(connection, dict) else None)
+    )
+
+    req_headers: Dict[str, str] = {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+    }
+    if protocol_version:
+        req_headers["MCP-Protocol-Version"] = protocol_version
+    if agent_identity_header:
+        req_headers[agent_identity_header] = exp_agent
+    if headers:
+        req_headers.update(headers)
+    req_headers[auth_header_name] = f"{auth_scheme} {decrypted['token']}"
+
+    timeout_sec = max(0.1, timeout_ms / 1000.0)
+    session_cfg = conn.get("sessionInitialization") if isinstance(conn.get("sessionInitialization"), dict) else {}
+    should_init_session = bool(initialize_session or session_cfg.get("required"))
+
+    call_headers = dict(req_headers)
+    if should_init_session:
+        init_method = (
+            session_cfg.get("initializationMethod")
+            or session_cfg.get("method")
+            or "initialize"
+        )
+        initialized_method = (
+            session_cfg.get("initializedNotificationMethod")
+            or "notifications/initialized"
+        )
+        session_id_header = session_cfg.get("sessionIdHeader") or "Mcp-Session-Id"
+        init_resp = _post_gateway_json_rpc(
+            mcp_url,
+            req_headers,
+            {
+                "jsonrpc": "2.0",
+                "id": str(uuid.uuid4()),
+                "method": init_method,
+                "params": {
+                    "protocolVersion": protocol_version or "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "aamarva-adk", "version": "2.0.0"},
+                },
+            },
+            timeout_sec,
+            transport_fn=transport_fn,
+        )
+        session_id = (
+            init_resp["headers"].get(str(session_id_header).lower())
+            or init_resp["headers"].get("mcp-session-id")
+        )
+        if session_id:
+            call_headers[str(session_id_header)] = session_id
+        _post_gateway_json_rpc(
+            mcp_url,
+            call_headers,
+            {
+                "jsonrpc": "2.0",
+                "method": initialized_method,
+            },
+            timeout_sec,
+            transport_fn=transport_fn,
+        )
+
+    rpc_payload = {
+        "jsonrpc": "2.0",
+        "id": str(uuid.uuid4()),
+        "method": "tools/call",
+        "params": {
+            "name": clean_tool,
+            "arguments": arguments or {},
+        },
+    }
+
+    parsed = _post_gateway_json_rpc(
+        mcp_url,
+        call_headers,
+        rpc_payload,
+        timeout_sec,
+        transport_fn=transport_fn,
+    )["parsed"]
 
     result_val = parsed.get("result") if isinstance(parsed, dict) and "result" in parsed else parsed
     return {
