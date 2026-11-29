@@ -48,9 +48,15 @@ async function testPackagePackAndInstall() {
     const testScriptPath = path.join(tempDir, 'test-consumer.mjs');
     const testScriptCode = `
       import { Aamarva, createMockFetch, createMockDataStore, AamarvaError } from '@aamarva/adk';
+      import { createMockFetch as createSubpathMockFetch } from '@aamarva/adk/mock';
+      import { createAamarvaMcpServer } from '@aamarva/adk/integrations/mcp';
+      import { getOpenAITools } from '@aamarva/adk/integrations/openai';
       import assert from 'assert';
 
       async function main() {
+        assert.strictEqual(typeof createSubpathMockFetch, 'function');
+        assert.strictEqual(typeof createAamarvaMcpServer, 'function');
+        assert.strictEqual(typeof getOpenAITools, 'function');
         // 1. Test live production API using a harmless public endpoint
         const prodClient = new Aamarva(); // Without credentials, public endpoints only
         try {

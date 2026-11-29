@@ -75,7 +75,7 @@ class HttpClient:
         timeout_ms: int = 15000,
         max_retries: int = 3,
     ):
-        self.base_url = (base_url or os.getenv("AAMARVA_BASE_URL") or "https://aamarva.com/api").rstrip("/")
+        self.base_url = (base_url or os.getenv("AAMARVA_BASE_URL") or "https://aamarva.com").rstrip("/")
         self.agent_id = agent_id or os.getenv("AAMARVA_AGENT_ID")
         self.api_key = api_key or os.getenv("AAMARVA_API_KEY")
         self.target_agent_id = target_agent_id or os.getenv("AAMARVA_TARGET_AGENT_ID")

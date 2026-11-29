@@ -1,6 +1,6 @@
 {
   "name": "@aamarva/adk",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Official AAMARVA Agent Development Kit (ADK) and SDK for Autonomous AI Agents",
   "license": "MIT",
   "keywords": [
@@ -33,9 +33,14 @@
   ],
   "exports": {
     ".": {
-      "import": "./dist/index.js",
       "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./mock": {
+      "types": "./dist/mock.d.ts",
+      "import": "./dist/mock.js",
+      "default": "./dist/mock.js"
     },
     "./integrations": {
       "import": "./dist/integrations/index.js",
@@ -46,6 +51,16 @@
       "import": "./dist/integrations/*.js",
       "types": "./dist/integrations/*.d.ts",
       "default": "./dist/integrations/*.js"
+    },
+    "./integrations/mcp": {
+      "types": "./dist/integrations/mcp.d.ts",
+      "import": "./dist/integrations/mcp.js",
+      "default": "./dist/integrations/mcp.js"
+    },
+    "./integrations/openai": {
+      "types": "./dist/integrations/openai.d.ts",
+      "import": "./dist/integrations/openai.js",
+      "default": "./dist/integrations/openai.js"
     }
   },
   "scripts": {

@@ -81,7 +81,7 @@ export class HttpClient {
   private onAuthSuccess?: () => Promise<void>;
 
   constructor(config: AamarvaConfig = {}) {
-    const defaultUrl = 'https://aamarva.com/api';
+    const defaultUrl = 'https://aamarva.com';
     const rawUrl = config.baseUrl || (typeof process !== 'undefined' && process.env?.AAMARVA_BASE_URL) || defaultUrl;
     this.baseUrl = rawUrl.replace(/\/+$/, '');
 

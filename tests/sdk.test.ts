@@ -1307,7 +1307,7 @@ async function runSdkTests() {
     // Unsigned (both identityKey and signature absent) succeeds & uses /connections/messages/:accountId + since
     const sentU = await uConn.send({ message: 'Hello unsigned canonical peer', accountId: 'acc_peer_u' });
     assert.ok(sentU.messageId);
-    assert.ok(seenUrls.some((u) => u.includes('POST https://aamarva.com/api/connections/messages/acc_peer_u')));
+    assert.ok(seenUrls.some((u) => u.includes('POST https://aamarva.com/connections/messages/acc_peer_u')));
 
     const gotU = await uConn.getMessages({ accountId: 'acc_peer_u', since: '2026-01-01T00:00:00.000Z' });
     assert.ok(Array.isArray(gotU));
