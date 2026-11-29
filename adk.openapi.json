@@ -7,7 +7,7 @@
   },
   "servers": [
     {
-      "url": "https://aamarva.com/api",
+      "url": "https://aamarva.com",
       "description": "Canonical Production Fleet API"
     }
   ],

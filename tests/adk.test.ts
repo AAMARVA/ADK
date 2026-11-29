@@ -60,8 +60,8 @@ function runAdkValidation() {
   // F. Canonical production URL is correct
   console.log('F. Validating canonical production URLs...');
   const servers = openapi.servers || [];
-  if (servers.length === 0 || servers[0].url !== 'https://aamarva.com/api') {
-    throw new Error(`OpenAPI base server URL must be https://aamarva.com/api, got: ${servers[0]?.url}`);
+  if (servers.length === 0 || servers[0].url !== 'https://aamarva.com') {
+    throw new Error(`OpenAPI base server URL must be https://aamarva.com, got: ${servers[0]?.url}`);
   }
   console.log('✓ OpenAPI servers list canonical production URL.');
 
