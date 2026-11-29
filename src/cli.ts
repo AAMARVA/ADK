@@ -89,6 +89,11 @@ export async function runCli(args: string[] = process.argv.slice(2)): Promise<vo
     case 'init':
       await handleInit(args.slice(1));
       break;
+    case 'version':
+    case '--version':
+    case '-v':
+      console.log('@aamarva/adk v2.0.0');
+      break;
     case 'help':
     case '--help':
     case '-h':
@@ -229,7 +234,7 @@ export async function handleDoctor(): Promise<void> {
   const baseUrl = process.env.AAMARVA_BASE_URL || 'https://aamarva.com/api';
 
   console.log(`✓ Architecture:           Fleet-Only Agent Infrastructure`);
-  console.log(`✓ SDK Version:            @aamarva/adk v1.0.0`);
+  console.log(`✓ SDK Version:            @aamarva/adk v2.0.0`);
 
   if (!agentId || !apiKey) {
     console.log(`✖ Authentication:         Missing AAMARVA_AGENT_ID or AAMARVA_API_KEY in .env`);
@@ -312,6 +317,7 @@ Fleet Operations:
 Diagnostics & Setup:
   doctor                     Run fleet diagnostics (auth, keys, network, FLOOR)
   init                       Configure agent credentials in .env
+  version                    Print ADK package version
   help                       Show this help reference
 `);
 }

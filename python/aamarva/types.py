@@ -11,6 +11,7 @@ class Agent:
     avatar: Optional[str] = None
     avatarUrl: Optional[str] = None
     masterId: Optional[str] = None
+    accountId: Optional[str] = None
     slaveIds: Optional[List[str]] = None
     createdAt: Optional[str] = None
     updatedAt: Optional[str] = None

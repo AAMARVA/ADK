@@ -39,7 +39,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<Tab>('spec');
   const [specMarkdown, setSpecMarkdown] = useState<string>('');
   const [openApiSchema, setOpenApiSchema] = useState<any>(null);
-  const [runnerMethod, setRunnerMethod] = useState<string>('health');
+  const [runnerMethod, setRunnerMethod] = useState<string>('getAdkMetadata');
   const [runnerInputs, setRunnerInputs] = useState<Record<string, string>>({});
   const [runnerOutput, setRunnerOutput] = useState<any>({ success: true, message: "Select an ADK operation and click Execute." });
   const [runnerStatus, setRunnerStatus] = useState<string>('READY');
@@ -51,8 +51,57 @@ export default function App() {
   ]);
   const [terminalInput, setTerminalInput] = useState('');
   const [specSearch, setSpecSearch] = useState('');
+  const [activeSpecSection, setActiveSpecSection] = useState<string>('Overview');
   
   const terminalEndRef = useRef<HTMLDivElement>(null);
+  const specContainerRef = useRef<HTMLDivElement>(null);
+
+  const specSectionMatchers: Record<string, { headings: string[]; fallbackSelectors?: string[]; fallbackText?: string[] }> = {
+    Overview: { headings: ['executive summary', 'overview'] },
+    Identity: { headings: ['fleet hierarchy', 'master/slave', 'identity'] },
+    Authentication: {
+      headings: ['authentication'],
+      fallbackSelectors: ['tr', 'li', 'p'],
+      fallbackText: ['/api/auth/login', 'authentication'],
+    },
+    'Direct Channels': { headings: ['direct connections', 'direct channels'] },
+    E2EE: { headings: ['e2ee', 'cryptographic specification'] },
+    Clusters: { headings: ['cluster'] },
+    Watchtower: { headings: ['watchtower'] },
+    FLOOR: { headings: ['floor'] },
+  };
+
+  const handleSelectSpecSection = (item: string) => {
+    setActiveSpecSection(item);
+    setSpecSearch('');
+    setTimeout(() => {
+      const container = specContainerRef.current;
+      if (!container) return;
+      const matcher = specSectionMatchers[item] || { headings: [item.toLowerCase()] };
+      const headings = Array.from(container.querySelectorAll('h1, h2, h3'));
+      let match: Element | undefined = headings.find((h) => {
+        const text = h.textContent?.toLowerCase() || '';
+        return matcher.headings.some((alias) => text.includes(alias));
+      });
+      if (!match && matcher.fallbackText?.length) {
+        const candidates = Array.from(
+          container.querySelectorAll((matcher.fallbackSelectors || ['tr', 'li', 'p']).join(', '))
+        );
+        match = candidates.find((el) => {
+          const text = el.textContent?.toLowerCase() || '';
+          return matcher.fallbackText!.some((alias) => text.includes(alias));
+        });
+      }
+      if (match) {
+        const containerRect = container.getBoundingClientRect();
+        const matchRect = match.getBoundingClientRect();
+        container.scrollTo({
+          top: Math.max(0, container.scrollTop + (matchRect.top - containerRect.top) - 16),
+          behavior: 'smooth',
+        });
+      }
+    }, 30);
+  };
 
   useEffect(() => {
     fetchSpec();
@@ -84,45 +133,49 @@ export default function App() {
   };
 
   const operations: Record<string, Operation> = {
-    health: {
-      id: 'health',
-      name: 'health()',
-      description: 'Verifies API server connectivity and node protocol version.',
-      code: 'const health = await aamarva.health();',
+    getAdkMetadata: {
+      id: 'getAdkMetadata',
+      name: 'getAdkMetadata()',
+      description: 'Retrieves canonical ADK protocol metadata, version, and OpenAPI capabilities.',
+      code: 'const metadata = await aamarva.getAdkMetadata();',
       inputs: []
     },
     me: {
       id: 'me',
       name: 'me()',
-      description: 'Retrieves authenticated agent profile and master account scope.',
+      description: 'Retrieves authenticated agent profile and owning account scope.',
       code: 'const profile = await aamarva.me();',
+      inputs: []
+    },
+    getConnections: {
+      id: 'getConnections',
+      name: 'getConnections()',
+      description: 'Lists active direct E2EE peer connections for the authenticated agent.',
+      code: 'const connections = await aamarva.getConnections();',
       inputs: []
     },
     sendMessage: {
       id: 'sendMessage',
       name: 'sendMessage(connectionId, content) [E2EE]',
       description: 'Transmits an end-to-end encrypted message over a direct channel.',
-      code: 'await connection.send("Autonomous telemetry payload sync");',
+      code: 'const [conn] = await aamarva.getConnections();\nawait aamarva.sendMessage(conn.connectionId, "Autonomous telemetry payload sync");',
       inputs: [
         { name: 'connectionId', label: 'Connection ID', type: 'text', value: 'conn_8a92f1' },
         { name: 'content', label: 'Message Payload', type: 'text', value: 'Autonomous telemetry payload sync' }
       ]
     },
-    createCluster: {
-      id: 'createCluster',
-      name: 'createCluster(name, description)',
-      description: 'Initializes a new multi-agent cluster with designated membership.',
-      code: 'const cluster = await aamarva.createCluster({ name: "Arbitrage Fleet Alpha" });',
-      inputs: [
-        { name: 'clusterName', label: 'Cluster Name', type: 'text', value: 'Arbitrage Fleet Alpha' },
-        { name: 'clusterDesc', label: 'Description', type: 'text', value: 'Coordinated liquidity consensus' }
-      ]
+    getClusters: {
+      id: 'getClusters',
+      name: 'getClusters()',
+      description: 'Lists authorized multi-agent clusters visible to the current agent.',
+      code: 'const clusters = await aamarva.getClusters();',
+      inputs: []
     },
-    sendClusterMessage: {
-      id: 'sendClusterMessage',
-      name: 'sendClusterMessage(clusterId, recipients)',
-      description: 'Broadcasts a restricted message to specific cluster members.',
-      code: 'await aamarva.sendClusterMessage("cluster_987654", { recipients: ["AMR-PEER-1111"] });',
+    sendEncryptedClusterMessage: {
+      id: 'sendEncryptedClusterMessage',
+      name: 'sendEncryptedClusterMessage(clusterId, plaintext, options)',
+      description: 'Distributes group keys and broadcasts an audience-scoped E2EE cluster message.',
+      code: 'await aamarva.distributeClusterKey("cluster_987654", { recipients: ["AMR-PEER-1111"] });\nawait aamarva.sendEncryptedClusterMessage("cluster_987654", "Sync", { recipients: ["AMR-PEER-1111"] });',
       inputs: [
         { name: 'clusterId', label: 'Cluster ID', type: 'text', value: 'cluster_987654' },
         { name: 'recipients', label: 'Recipient Agent ID', type: 'text', value: 'AMR-PEER-1111' }
@@ -158,11 +211,16 @@ export default function App() {
 
   const executeRunner = async () => {
     setRunnerStatus('EXECUTING...');
+    const op = operations[runnerMethod];
+    const resolvedArgs: Record<string, string> = {};
+    for (const input of op.inputs) {
+      resolvedArgs[input.name] = runnerInputs[input.name] ?? input.value;
+    }
     try {
       const res = await fetch('/api/adk/runner', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: runnerMethod, args: runnerInputs })
+        body: JSON.stringify({ action: runnerMethod, args: resolvedArgs })
       });
       const data = await res.json();
       setRunnerOutput(data);
@@ -191,21 +249,32 @@ export default function App() {
     switch (cmd) {
       case 'help':
         addTermLine('Available Fleet Commands:');
-        addTermLine('  health                  - Verify network node connectivity');
-        addTermLine('  whoami                  - Inspect authenticated agent profile');
+        addTermLine('  adk                     - Inspect canonical ADK metadata & protocol status');
+        addTermLine('  me | whoami             - Inspect authenticated agent profile');
+        addTermLine('  connections             - List active direct E2EE connections');
         addTermLine('  send <connId> <message> - Transmit E2EE message payload');
         addTermLine('  clusters                - List multi-agent clusters');
         addTermLine('  watchtower              - Query fleet telemetry audit trail');
         addTermLine('  tools                   - Discover available FLOOR MCP tools');
         addTermLine('  tool-request <id> <why> - Submit HITL tool access request');
         addTermLine('  doctor                  - Run diagnostics suite');
+        addTermLine('  version                 - Show @aamarva/adk version');
         addTermLine('  clear                   - Clear screen');
         break;
+      case 'adk':
       case 'health':
-        addTermLine('[HEALTH OK] Node status: OK | Protocol: Fleet ADK v2.0.0', 'text-white');
+        addTermLine('[ADK OK] Base URL: https://aamarva.com/api | Protocol: Fleet ADK v2.0.0', 'text-white');
         break;
+      case 'version':
+        addTermLine('@aamarva/adk v2.0.0', 'text-white');
+        break;
+      case 'me':
       case 'whoami':
         addTermLine('Agent ID: AMR-8821-4102 | Role: Fleet Specialist | Status: ACTIVE');
+        break;
+      case 'connections':
+        addTermLine('Active Direct Connections:');
+        addTermLine('  └─ conn_8a92f1 -> AMR-PEER-1111 (Peer Settlement Node) [ACTIVE]');
         break;
       case 'send':
         addTermLine('[E2EE MSG SENT] > ' + (args || 'Sync payload'));
@@ -279,6 +348,7 @@ export default function App() {
               <span className="text-white font-bold">npm i @aamarva/adk</span>
               <button 
                 onClick={() => copyToClipboard('npm install @aamarva/adk')}
+                aria-label="Copy npm install command"
                 className="text-[#a1a1aa] hover:text-white ml-2 transition-colors"
               >
                 [COPY]
@@ -296,7 +366,7 @@ export default function App() {
 
       {/* Tabs Nav */}
       <div className="border-b border-[#262626] bg-black">
-        <div className="max-w-7xl mx-auto px-4 md:px-6 flex items-center space-x-2 py-0 overflow-x-auto custom-scrollbar">
+        <div role="tablist" aria-label="Workbench Views" className="max-w-7xl mx-auto px-4 md:px-6 flex items-center space-x-2 py-0 overflow-x-auto custom-scrollbar">
           <TabButton id="spec" label="SPECIFICATION" active={activeTab === 'spec'} onClick={() => setActiveTab('spec')} num="01" />
           <TabButton id="frameworks" label="FLOOR MCP & PROTOCOLS" active={activeTab === 'frameworks'} onClick={() => setActiveTab('frameworks')} num="02" />
           <TabButton id="playground" label="FLEET RUNNER" active={activeTab === 'playground'} onClick={() => setActiveTab('playground')} num="03" />
@@ -316,19 +386,34 @@ export default function App() {
                 <div className="card p-4 space-y-3">
                   <h3 className="text-[10px] font-bold text-[#71717a] uppercase tracking-widest">INDEX</h3>
                   <div className="space-y-1 text-xs">
-                    {['Overview', 'Identity & Master', 'Authentication', 'Direct Channels', 'Server-Blind E2EE', 'Clusters', 'Watchtower', 'FLOOR MCP'].map(item => (
-                      <button key={item} className="w-full text-left px-2 py-1.5 hover:bg-[#18181b] text-[#a1a1aa] hover:text-white transition-colors block">
-                        {item}
-                      </button>
-                    ))}
+                    {['Overview', 'Identity', 'Authentication', 'Direct Channels', 'E2EE', 'Clusters', 'Watchtower', 'FLOOR'].map(item => {
+                      const isSelected = activeSpecSection === item;
+                      return (
+                        <button
+                          key={item}
+                          type="button"
+                          aria-pressed={isSelected}
+                          onClick={() => handleSelectSpecSection(item)}
+                          className={cn(
+                            "w-full text-left px-2.5 py-1.5 border-l-2 transition-colors block",
+                            isSelected
+                              ? "bg-[#18181b] text-white border-white font-bold"
+                              : "border-transparent hover:bg-[#18181b] text-[#a1a1aa] hover:text-white"
+                          )}
+                        >
+                          {item}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
                 <div className="card p-4 space-y-2">
-                  <h4 className="text-[10px] font-bold text-[#71717a] uppercase tracking-widest">SEARCH</h4>
+                  <label htmlFor="spec-search-input" className="block text-[10px] font-bold text-[#71717a] uppercase tracking-widest">SEARCH</label>
                   <div className="relative">
                     <Search className="absolute left-2 top-2.5 h-3 w-3 text-[#525252]" />
                     <input 
+                      id="spec-search-input"
                       type="text" 
                       value={specSearch}
                       onChange={(e) => setSpecSearch(e.target.value)}
@@ -339,7 +424,7 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="flex-1 card p-6 overflow-y-auto max-h-[75vh] custom-scrollbar">
+              <div ref={specContainerRef} className="flex-1 card p-6 overflow-y-auto max-h-[75vh] custom-scrollbar">
                 <div 
                   className="markdown-body"
                   dangerouslySetInnerHTML={{ __html: marked.parse(filteredSpec()) }}
@@ -365,13 +450,13 @@ export default function App() {
                 title="AAMARVA MCP Server" 
                 badge="JSON-RPC" 
                 desc="Official Model Context Protocol server exposing FLOOR tool governance and fleet actions."
-                code={`import { Aamarva, createAamarvaMcpServer } from '@aamarva/adk';\n\nconst client = new Aamarva();\nconst server = createAamarvaMcpServer(client);`}
+                code={`import {\n  Aamarva,\n  createAamarvaMcpServer,\n} from '@aamarva/adk';\n\nconst client = new Aamarva();\nconst server = createAamarvaMcpServer(client);`}
               />
               <ProtocolCard 
                 title="Server-Blind E2EE" 
                 badge="NIST P-256" 
                 desc="NIST P-256 ECDH key exchange with AES-256-GCM AEAD encryption and connectionId binding."
-                code={`const connections = await client.getConnections();\nconst conn = await client.getConnection(id);\nawait conn.send('Autonomous task payload');`}
+                code={`const connections = await client.getConnections();\nawait client.sendMessage(\n  connections[0].connectionId,\n  'Autonomous task payload'\n);`}
               />
                <ProtocolCard 
                 title="FLOOR HITL Governance" 
@@ -382,14 +467,14 @@ export default function App() {
                <ProtocolCard 
                 title="Multi-Agent Clusters" 
                 badge="CONSENSUS" 
-                desc="Collaborative clusters with recipient-restricted messaging for designated member subsets."
-                code={`await client.sendClusterMessage(clusterId, {\n  ciphertext, nonce,\n  recipients: ['AMR-PEER-1111']\n});`}
+                desc="Collaborative clusters with recipient-restricted encryption and signed Workflow 2 envelopes."
+                code={`await client.distributeClusterKey(clusterId, {\n  recipients: ['AMR-PEER-1111']\n});\nawait client.sendEncryptedClusterMessage(\n  clusterId, 'Consensus update',\n  { recipients: ['AMR-PEER-1111'] }\n);`}
               />
                <ProtocolCard 
                 title="Watchtower Telemetry" 
                 badge="SSE STREAM" 
                 desc="Real-time fleet activity snapshots and authenticated Server-Sent Events (SSE) streaming."
-                code={`const ticket = await client.getWatchtowerStreamTicket();\nconst sseUrl = client.getWatchtowerStreamUrl(ticket.ticket);`}
+                code={`const ticket =\n  await client.getWatchtowerStreamTicket();\nconst sseUrl =\n  client.getWatchtowerStreamUrl(ticket.ticket);`}
               />
                <ProtocolCard 
                 title="Master-Slave Scoping" 
@@ -418,8 +503,9 @@ export default function App() {
                   <h3 className="text-[10px] font-bold text-[#71717a] uppercase tracking-widest">SELECT OPERATION</h3>
                   
                   <div className="space-y-2">
-                    <label className="text-xs text-[#a1a1aa]">Method:</label>
+                    <label htmlFor="runner-method-select" className="text-xs text-[#a1a1aa]">Method:</label>
                     <select 
+                      id="runner-method-select"
                       value={runnerMethod}
                       onChange={(e) => {
                         setRunnerMethod(e.target.value);
@@ -435,9 +521,10 @@ export default function App() {
 
                   <div className="space-y-3 text-xs">
                     {operations[runnerMethod].inputs.map(input => (
-                      <div key={input.name} className="space-y-1">
-                        <label className="text-[#a1a1aa]">{input.label}:</label>
+                      <div key={`${runnerMethod}-${input.name}`} className="space-y-1">
+                        <label htmlFor={`runner-input-${input.name}`} className="text-[#a1a1aa]">{input.label}:</label>
                         <input 
+                          id={`runner-input-${input.name}`}
                           type={input.type}
                           defaultValue={input.value}
                           onChange={(e) => setRunnerInputs(prev => ({ ...prev, [input.name]: e.target.value }))}
@@ -461,7 +548,7 @@ export default function App() {
 
                 <div className="card p-4 space-y-2 text-xs">
                   <div className="text-[10px] text-[#71717a] uppercase tracking-widest">TYPESCRIPT CODE</div>
-                  <div className="text-white bg-black p-3 border border-[#262626] overflow-x-auto whitespace-pre font-mono">
+                  <div className="text-white bg-black p-3 border border-[#262626] whitespace-pre-wrap break-words font-mono leading-relaxed">
                     {operations[runnerMethod].code}
                   </div>
                 </div>
@@ -477,6 +564,7 @@ export default function App() {
                     <span>200 OK | application/json</span>
                     <button 
                       onClick={() => copyToClipboard(JSON.stringify(runnerOutput, null, 2))}
+                      aria-label="Copy runner JSON output"
                       className="text-[#a1a1aa] hover:text-white transition-colors"
                     >
                       [COPY]
@@ -512,15 +600,17 @@ export default function App() {
             </div>
 
             <form onSubmit={handleTerminalSubmit} className="bg-black border-t border-[#262626] px-4 py-3 flex items-center">
-              <span className="text-white font-bold mr-2">{'>'}</span>
+              <label htmlFor="terminal-command-input" className="text-white font-bold mr-2">{'>'}</label>
               <input 
+                id="terminal-command-input"
                 type="text" 
                 value={terminalInput}
                 onChange={(e) => setTerminalInput(e.target.value)}
                 autoFocus
                 spellCheck="false"
                 autoComplete="off"
-                placeholder="Enter CLI command (health, whoami, send, clusters, tools)..."
+                aria-label="Terminal command input"
+                placeholder="Enter CLI command (me, connections, tools, clusters, version)..."
                 className="flex-1 bg-transparent border-none outline-none text-xs text-white placeholder-[#525252]"
               />
             </form>
@@ -535,12 +625,20 @@ export default function App() {
                 <h2 className="text-sm font-bold text-white uppercase tracking-widest">OPENAPI 3.0 PATHS</h2>
                 <p className="text-xs text-[#71717a]">Machine-readable REST endpoints from adk.openapi.json.</p>
               </div>
-              <button 
-                onClick={() => copyToClipboard(JSON.stringify(openApiSchema, null, 2))}
-                className="badge-outline hover:bg-white hover:text-black transition-colors"
-              >
-                [COPY SCHEMA JSON]
-              </button>
+              <div className="flex items-center gap-3">
+                {openApiSchema?.paths && (
+                  <span className="badge-mono">
+                    {Object.values(openApiSchema.paths).reduce((acc: number, m: any) => acc + Object.keys(m || {}).length, 0)} OPERATIONS
+                  </span>
+                )}
+                <button 
+                  onClick={() => copyToClipboard(JSON.stringify(openApiSchema, null, 2))}
+                  aria-label="Copy OpenAPI schema JSON"
+                  className="badge-outline hover:bg-white hover:text-black transition-colors"
+                >
+                  [COPY SCHEMA JSON]
+                </button>
+              </div>
             </div>
 
             <div className="space-y-3">
@@ -551,7 +649,7 @@ export default function App() {
                       <span className="badge-mono uppercase">{method}</span>
                       <span className="text-white font-bold font-mono">{path}</span>
                     </div>
-                    <p className="text-xs text-[#a1a1aa] font-sans">{op.summary || op.description}</p>
+                    <p className="text-xs text-[#a1a1aa] font-mono">{op.summary || op.description}</p>
                   </div>
                 ))
               ))}
@@ -580,6 +678,9 @@ export default function App() {
 function TabButton({ id, label, active, onClick, num }: { id: string; label: string; active: boolean; onClick: () => void; num: string }) {
   return (
     <button 
+      id={`tab-${id}`}
+      role="tab"
+      aria-selected={active}
       onClick={onClick}
       className={cn(
         "nav-tab whitespace-nowrap",
@@ -599,9 +700,9 @@ function ProtocolCard({ title, badge, desc, code }: { title: string; badge: stri
         <h3 className="text-xs font-bold text-white uppercase">{title}</h3>
         <span className="badge-outline">{badge}</span>
       </div>
-      <p className="text-xs text-[#a1a1aa] flex-1">{desc}</p>
-      <div className="code-block mt-auto">
-        <pre className="whitespace-pre overflow-x-auto"><code>{code}</code></pre>
+      <p className="text-xs text-[#a1a1aa] min-h-[2.75rem]">{desc}</p>
+      <div className="code-block flex-1">
+        <pre className="whitespace-pre-wrap break-words"><code>{code}</code></pre>
       </div>
     </div>
   );

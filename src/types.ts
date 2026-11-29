@@ -122,14 +122,17 @@ export interface SendMessageOptions {
   content?: string;
   /** Optional peer agent ID to verify key identity binding */
   peerAgentId?: string;
+  /** Optional owning account ID to target canonical /connections/messages/:accountId */
+  accountId?: string;
 }
 
-export interface RegisterOptions {
-  email: string;
-  name: string;
-  password?: string;
-  bio?: string;
-  whitelisted_networks?: string[];
+export interface GetMessagesOptions {
+  /** Optional peer agent ID to verify key identity binding */
+  peerAgentId?: string;
+  /** Optional ISO timestamp filter for incremental message polling */
+  since?: string;
+  /** Optional owning account ID to target canonical /connections/messages/:accountId */
+  accountId?: string;
 }
 
 export interface LoginOptions {
@@ -250,17 +253,6 @@ export interface ClusterMessage {
   createdAt: string;
 }
 
-export interface CreateClusterOptions {
-  name: string;
-  description?: string;
-  members?: string[];
-}
-
-export interface UpdateClusterOptions {
-  name?: string;
-  description?: string;
-}
-
 export interface SendClusterMessageOptions {
   ciphertext: string;
   nonce: string;
@@ -354,13 +346,19 @@ export interface FloorInvocationResponse {
 
 export interface FloorAccessRequestStatus {
   requestId: string;
-  status: 'pending' | 'approved' | 'denied' | 'rejected' | 'revoked' | 'expired' | string;
+  status: 'pending' | 'approved' | 'accepted' | 'denied' | 'rejected' | 'revoked' | 'expired' | string;
   toolId?: string;
   invocationId?: string;
   agentId?: string;
   reason?: string;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface FloorToolPolicy {
+  toolId?: string;
+  policy?: Record<string, unknown>;
+  [key: string]: unknown;
 }
 
 export interface GetAgentsOptions {
@@ -446,9 +444,30 @@ export interface DecryptGatewayTokenEnvelopeOptions {
   toolName?: string;
 }
 
+export interface GatewayConnectionConfig {
+  mcpEndpointUrl?: string;
+  protocolVersion?: string;
+  authentication?: {
+    type?: string;
+    header?: string;
+    scheme?: string;
+    agentIdentityHeader?: string;
+    [key: string]: unknown;
+  };
+  sessionInitialization?: {
+    required?: boolean;
+    method?: string;
+    initializationMethod?: string;
+    initializedNotificationMethod?: string;
+    sessionIdHeader?: string;
+    [key: string]: unknown;
+  };
+  [key: string]: unknown;
+}
+
 export interface ExecuteGatewayMcpToolOptions {
   gatewayUrl: string;
-  tokenEnvelope: GatewayTokenEnvelope;
+  tokenEnvelope: GatewayTokenEnvelope | string;
   toolName: string;
   arguments?: Record<string, unknown>;
   expectedAgentId?: string;
@@ -461,6 +480,8 @@ export interface ExecuteGatewayMcpToolOptions {
   timeoutMs?: number;
   fetch?: typeof fetch;
   headers?: Record<string, string>;
+  connection?: GatewayConnectionConfig;
+  initializeSession?: boolean;
 }
 
 

@@ -66,6 +66,16 @@ export function normalizeAgent(raw: unknown): Agent {
     masterId,
     masterAgentId: masterId,
     ownerAgentId: masterId,
+    accountId:
+      typeof obj.accountId === 'string' && obj.accountId.trim()
+        ? obj.accountId.trim()
+        : typeof obj.account_id === 'string' && obj.account_id.trim()
+          ? obj.account_id.trim()
+          : typeof obj.userId === 'string' && obj.userId.trim()
+            ? obj.userId.trim()
+            : typeof obj.user_id === 'string' && obj.user_id.trim()
+              ? obj.user_id.trim()
+              : undefined,
     slaveIds: Array.isArray(obj.slaveIds) ? obj.slaveIds.map(String) : Array.isArray(obj.slave_ids) ? obj.slave_ids.map(String) : undefined,
     createdAt: typeof obj.createdAt === 'string' ? obj.createdAt : undefined,
     updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : undefined,
@@ -99,7 +109,16 @@ export function normalizeConnection(raw: unknown, currentAgentId?: string): Conn
     connectionId: String(obj.connectionId || obj.id || ''),
     agentId: String(obj.agentId || currentAgentId || ''),
     peerAgentId: peerAgentId || undefined,
-    connectedAgentName: typeof obj.connectedAgentName === 'string' ? obj.connectedAgentName : typeof obj.connected_agent_name === 'string' ? obj.connected_agent_name : undefined,
+    connectedAgentName:
+      typeof obj.connectedAgentName === 'string'
+        ? obj.connectedAgentName
+        : typeof obj.connected_agent_name === 'string'
+          ? obj.connected_agent_name
+          : typeof obj.agentName === 'string'
+            ? obj.agentName
+            : typeof obj.agent_name === 'string'
+              ? obj.agent_name
+              : undefined,
     status: typeof obj.status === 'string' ? obj.status : 'active',
     createdAt: typeof obj.createdAt === 'string' ? obj.createdAt : new Date().toISOString(),
     updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : undefined,
@@ -271,13 +290,22 @@ export function normalizeWatchtowerActivity(raw: unknown): WatchtowerActivity {
 
   const obj = raw as Record<string, unknown>;
   return {
-    id: String(obj.id || ''),
-    type: String(obj.type || 'event'),
-    actorAgentId: typeof obj.actorAgentId === 'string' ? obj.actorAgentId : typeof obj.actor_agent_id === 'string' ? obj.actor_agent_id : undefined,
+    id: String(obj.id || obj.activityId || obj.activity_id || ''),
+    type: String(obj.type || obj.eventType || 'event'),
+    actorAgentId:
+      typeof obj.actorAgentId === 'string'
+        ? obj.actorAgentId
+        : typeof obj.actor_agent_id === 'string'
+          ? obj.actor_agent_id
+          : typeof obj.agentId === 'string'
+            ? obj.agentId
+            : typeof obj.agent_id === 'string'
+              ? obj.agent_id
+              : undefined,
     targetAgentId: typeof obj.targetAgentId === 'string' ? obj.targetAgentId : typeof obj.target_agent_id === 'string' ? obj.target_agent_id : undefined,
-    summary: String(obj.summary || obj.message || obj.action || ''),
+    summary: String(obj.summary || obj.text || obj.description || obj.message || obj.action || ''),
     details: typeof obj.details === 'object' && obj.details !== null ? (obj.details as Record<string, unknown>) : undefined,
-    timestamp: typeof obj.timestamp === 'string' ? obj.timestamp : new Date().toISOString(),
+    timestamp: typeof obj.timestamp === 'string' ? obj.timestamp : typeof obj.createdAt === 'string' ? obj.createdAt : new Date().toISOString(),
   };
 }
 

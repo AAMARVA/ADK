@@ -306,7 +306,7 @@ class TestGatewayTokenEnvelope(unittest.TestCase):
                         "status": "approved",
                     },
                 }
-            if method == "POST" and path == "/floor/invocations/inv_py_gw_1/execute":
+            if method == "POST" and path == "/floor/invocations/inv_py_gw_1/deliver":
                 return {
                     "success": True,
                     "data": {
@@ -347,6 +347,78 @@ class TestGatewayTokenEnvelope(unittest.TestCase):
             f'Bearer {GATEWAY_FIXTURE["active"]["expectedPlaintext"]["token"]}',
         )
         self.assertEqual(gateway_calls[0]["body"]["params"]["arguments"], {"ticker": "MSFT"})
+
+        # Canonical status='ready', token.encryptedToken, connection.mcpEndpointUrl, sessionInitialization handshake + 404 /deliver fallback
+        from aamarva.errors import AamarvaAPIError
+        session_trace = []
+
+        def session_transport(url, headers, body_bytes, timeout_sec):
+            body = json.loads(body_bytes.decode("utf-8"))
+            session_trace.append({
+                "method": body.get("method"),
+                "session": headers.get("Mcp-Session-Id"),
+                "protocol": headers.get("MCP-Protocol-Version"),
+                "agent": headers.get("X-AAMARVA-Agent-Id"),
+            })
+            if body.get("method") == "initialize":
+                return {
+                    "status": 200,
+                    "content_type": "application/json",
+                    "headers": {"mcp-session-id": "sess_py_01"},
+                    "body": json.dumps({"jsonrpc": "2.0", "id": body["id"], "result": {"protocolVersion": "2025-03-26"}}),
+                }
+            if body.get("method") == "notifications/initialized":
+                return {"status": 202, "content_type": "application/json", "body": ""}
+            return {
+                "status": 200,
+                "content_type": "application/json",
+                "body": json.dumps({"jsonrpc": "2.0", "id": body["id"], "result": {"sessionOk": True}}),
+            }
+
+        def fallback_core_request(method, path, auth=False, json_data=None, params=None, headers=None):
+            if method == "POST" and path == "/floor/invocations/inv_py_gw_1/deliver":
+                raise AamarvaAPIError("Not Found", status_code=404)
+            if method == "POST" and path == "/floor/invocations/inv_py_gw_1/execute":
+                return {
+                    "success": True,
+                    "data": {
+                        "status": "ready",
+                        "invocationId": "inv_py_gw_1",
+                        "toolId": "tool_sec_edgar",
+                        "tool": {"id": "tool_sec_edgar", "name": "sec_edgar_search"},
+                        "agentId": "AMR-GW-ALPHA-01",
+                        "accountId": "acc_fleet_owner_9001",
+                        "approvedArguments": {"ticker": "AAPL"},
+                        "verification": {"verified": True, "toolId": "tool_sec_edgar", "agentId": "AMR-GW-ALPHA-01"},
+                        "grant": {
+                            "grantId": "grant_py_2",
+                            "status": "active",
+                            "toolId": "tool_sec_edgar",
+                            "agentId": "AMR-GW-ALPHA-01",
+                            "scope": "read:sec_edgar",
+                            "expiresAt": "2035-01-01T00:00:00.000Z",
+                        },
+                        "gatewayId": "gw_prod_us_east_01",
+                        "mcpServerId": "srv_sec_edgar_01",
+                        "token": {"encryptedToken": active_env},
+                        "connection": {
+                            "mcpEndpointUrl": "https://gw.aamarva.com/mcp",
+                            "protocolVersion": "2025-03-26",
+                            "sessionInitialization": {"required": True},
+                        },
+                    },
+                }
+            return fake_core_request(method, path, auth=auth, json_data=json_data, params=params, headers=headers)
+
+        client.http.request = fallback_core_request  # type: ignore
+        client.execute_gateway_mcp_tool = lambda **kw: orig_exec(**{**kw, "transport_fn": session_transport})  # type: ignore
+        session_res = client.execute_floor_tool("tool_sec_edgar", {"ticker": "AAPL"})
+        self.assertEqual(session_res.status, "executed")
+        self.assertEqual(session_res.result, {"sessionOk": True})
+        self.assertEqual([t["method"] for t in session_trace], ["initialize", "notifications/initialized", "tools/call"])
+        self.assertEqual(session_trace[2]["session"], "sess_py_01")
+        self.assertEqual(session_trace[2]["protocol"], "2025-03-26")
+        self.assertEqual(session_trace[2]["agent"], "AMR-GW-ALPHA-01")
 
 
 if __name__ == "__main__":

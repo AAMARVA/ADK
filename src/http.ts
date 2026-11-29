@@ -13,11 +13,14 @@ const APPROVED_ENDPOINT_PATTERNS: Array<{ method: string; regex: RegExp }> = [
   { method: 'PATCH', regex: /^\/agents\/me$/ },
   { method: 'GET', regex: /^\/agents\/me\/e2ee$/ },
   { method: 'PUT', regex: /^\/agents\/me\/e2ee$/ },
+  { method: 'GET', regex: /^\/agents\/[^/]+\/e2ee$/ },
   { method: 'GET', regex: /^\/connections$/ },
   { method: 'GET', regex: /^\/connections\/[^/]+\/peer-key$/ },
   { method: 'GET', regex: /^\/connections\/peer-key\/[^/]+$/ },
   { method: 'GET', regex: /^\/connections\/[^/]+\/messages$/ },
   { method: 'POST', regex: /^\/connections\/[^/]+\/messages$/ },
+  { method: 'GET', regex: /^\/connections\/messages\/[^/]+$/ },
+  { method: 'POST', regex: /^\/connections\/messages\/[^/]+$/ },
   { method: 'GET', regex: /^\/clusters$/ },
   { method: 'GET', regex: /^\/clusters\/[^/]+$/ },
   { method: 'GET', regex: /^\/clusters\/public\/[^/]+\/members$/ },
@@ -27,8 +30,11 @@ const APPROVED_ENDPOINT_PATTERNS: Array<{ method: string; regex: RegExp }> = [
   { method: 'POST', regex: /^\/clusters\/[^/]+\/key-distribution$/ },
   { method: 'POST', regex: /^\/clusters\/[^/]+\/rotate-key$/ },
   { method: 'GET', regex: /^\/floor\/agent\/tools$/ },
+  { method: 'GET', regex: /^\/floor\/tools\/[^/]+\/policy$/ },
   { method: 'POST', regex: /^\/floor\/tools\/[^/]+\/invoke$/ },
   { method: 'GET', regex: /^\/floor\/requests\/[^/]+$/ },
+  { method: 'POST', regex: /^\/floor\/invocations\/[^/]+\/deliver$/ },
+  { method: 'POST', regex: /^\/floor\/invocations\/[^/]+\/access$/ },
   { method: 'POST', regex: /^\/floor\/invocations\/[^/]+\/execute$/ },
   { method: 'GET', regex: /^\/adk$/ },
   { method: 'GET', regex: /^\/watchtower\/activity$/ },
@@ -235,6 +241,7 @@ export class HttpClient {
     this.refreshPromise = (async () => {
       try {
         const response = await this.rawRequest<{
+          tokens?: Partial<AuthTokens>;
           accessToken?: string;
           refreshToken?: string;
         }>({
@@ -247,10 +254,24 @@ export class HttpClient {
           retries: 1,
         });
 
-        if (response.data?.accessToken) {
-          this.accessToken = response.data.accessToken;
-          if (response.data.refreshToken) {
-            this.refreshToken = response.data.refreshToken;
+        const rawObj = response as unknown as Record<string, unknown>;
+        const dataObj =
+          (response.data && typeof response.data === 'object' ? (response.data as Record<string, unknown>) : rawObj) || {};
+        const tokensObj =
+          dataObj.tokens && typeof dataObj.tokens === 'object' ? (dataObj.tokens as Record<string, unknown>) : undefined;
+        const nextAccess =
+          (typeof tokensObj?.accessToken === 'string' && tokensObj.accessToken) ||
+          (typeof dataObj.accessToken === 'string' && dataObj.accessToken) ||
+          undefined;
+        const nextRefresh =
+          (typeof tokensObj?.refreshToken === 'string' && tokensObj.refreshToken) ||
+          (typeof dataObj.refreshToken === 'string' && dataObj.refreshToken) ||
+          undefined;
+
+        if (nextAccess) {
+          this.accessToken = nextAccess;
+          if (nextRefresh) {
+            this.refreshToken = nextRefresh;
           }
           if (this.onAuthSuccess) {
             await this.onAuthSuccess();

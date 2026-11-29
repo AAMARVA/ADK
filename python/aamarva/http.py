@@ -24,11 +24,14 @@ APPROVED_ENDPOINT_PATTERNS = [
     ("PATCH", re.compile(r"^/agents/me$")),
     ("GET", re.compile(r"^/agents/me/e2ee$")),
     ("PUT", re.compile(r"^/agents/me/e2ee$")),
+    ("GET", re.compile(r"^/agents/[^/]+/e2ee$")),
     ("GET", re.compile(r"^/connections$")),
     ("GET", re.compile(r"^/connections/[^/]+/peer-key$")),
     ("GET", re.compile(r"^/connections/peer-key/[^/]+$")),
     ("GET", re.compile(r"^/connections/[^/]+/messages$")),
     ("POST", re.compile(r"^/connections/[^/]+/messages$")),
+    ("GET", re.compile(r"^/connections/messages/[^/]+$")),
+    ("POST", re.compile(r"^/connections/messages/[^/]+$")),
     ("GET", re.compile(r"^/clusters$")),
     ("GET", re.compile(r"^/clusters/[^/]+$")),
     ("GET", re.compile(r"^/clusters/public/[^/]+/members$")),
@@ -38,8 +41,11 @@ APPROVED_ENDPOINT_PATTERNS = [
     ("POST", re.compile(r"^/clusters/[^/]+/key-distribution$")),
     ("POST", re.compile(r"^/clusters/[^/]+/rotate-key$")),
     ("GET", re.compile(r"^/floor/agent/tools$")),
+    ("GET", re.compile(r"^/floor/tools/[^/]+/policy$")),
     ("POST", re.compile(r"^/floor/tools/[^/]+/invoke$")),
     ("GET", re.compile(r"^/floor/requests/[^/]+$")),
+    ("POST", re.compile(r"^/floor/invocations/[^/]+\/deliver$".replace("\\/", "/"))),
+    ("POST", re.compile(r"^/floor/invocations/[^/]+/access$")),
     ("POST", re.compile(r"^/floor/invocations/[^/]+/execute$")),
     ("GET", re.compile(r"^/adk$")),
     ("GET", re.compile(r"^/watchtower/activity$")),
@@ -155,6 +161,38 @@ class HttpClient:
         except urllib.error.URLError as e:
             raise AamarvaConnectionError(f"Connection failed: {e.reason}")
 
+    def refresh_access_token(self) -> bool:
+        if not self.refresh_token:
+            return False
+
+        try:
+            req = urllib.request.Request(
+                f"{self.base_url}/auth/refresh",
+                data=json.dumps({"refreshToken": self.refresh_token}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=self.timeout) as res:
+                body = res.read().decode("utf-8")
+                parsed = json.loads(body)
+                data = parsed.get("data") if isinstance(parsed, dict) and isinstance(parsed.get("data"), dict) else parsed
+                if not isinstance(data, dict):
+                    return False
+                tokens = data.get("tokens") if isinstance(data.get("tokens"), dict) else {}
+                next_access = tokens.get("accessToken") or data.get("accessToken")
+                next_refresh = tokens.get("refreshToken") or data.get("refreshToken")
+                if isinstance(next_access, str) and next_access:
+                    self.access_token = next_access
+                    if isinstance(next_refresh, str) and next_refresh:
+                        self.refresh_token = next_refresh
+                    if self.on_auth_success:
+                        self.on_auth_success()
+                    return True
+                return False
+        except Exception:
+            self.access_token = None
+            return False
+
     def request(
         self,
         method: str,
@@ -203,11 +241,16 @@ class HttpClient:
                     
             except urllib.error.HTTPError as e:
                 if e.code == 401 and auth and retries == 0:
-                    self.access_token = None
-                    self.authenticate()
-                    headers["Authorization"] = f"Bearer {self.access_token}"
-                    retries += 1
-                    continue
+                    if self.refresh_access_token():
+                        headers["Authorization"] = f"Bearer {self.access_token}"
+                        retries += 1
+                        continue
+                    if self.agent_id and self.api_key:
+                        self.access_token = None
+                        self.authenticate()
+                        headers["Authorization"] = f"Bearer {self.access_token}"
+                        retries += 1
+                        continue
 
                 if (e.code == 429 or e.code >= 500) and is_idempotent:
                     if retries < self.max_retries:

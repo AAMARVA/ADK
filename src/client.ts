@@ -17,6 +17,7 @@ import {
   Connection,
   Message,
   SendMessageOptions,
+  GetMessagesOptions,
   LoginOptions,
   UpdateProfileOptions,
   AuthTokens,
@@ -27,6 +28,7 @@ import {
   RotateClusterKeyOptions,
   RotateClusterKeyResponse,
   FloorTool,
+  FloorToolPolicy,
   FloorToolInvokeResult,
   FloorAccessRequestStatus,
   ExecuteFloorToolOptions,
@@ -43,6 +45,7 @@ import {
   GatewayTokenEnvelope,
   GatewayTokenEnvelopePlaintext,
   DecryptGatewayTokenEnvelopeOptions,
+  GatewayConnectionConfig,
   ExecuteGatewayMcpToolOptions,
 } from './types.js';
 import {
@@ -343,7 +346,11 @@ export class Aamarva {
       path: '/agents/me',
       auth: true,
     });
-    return normalizeAgent(response.data);
+    const agent = normalizeAgent(response.data);
+    if (!this.configuredAccountId && agent.accountId) {
+      this.configuredAccountId = agent.accountId;
+    }
+    return agent;
   }
 
   /**
@@ -430,6 +437,25 @@ export class Aamarva {
     return this.getAgentE2eeKey();
   }
 
+  /**
+   * Retrieve another agent's registered E2EE public key by Agent ID.
+   * Maps to GET /api/agents/:agentId/e2ee
+   */
+  public async getAgentE2eeKeyById(agentId: string): Promise<AgentE2eeKeyResponse> {
+    if (!agentId?.trim()) {
+      throw new AamarvaValidationError('agentId is required.');
+    }
+
+    const response = await this.http.request<Record<string, unknown>>({
+      method: 'GET',
+      path: `/agents/${encodeURIComponent(agentId.trim())}/e2ee`,
+      auth: true,
+    });
+
+    const data = (response.data as Record<string, unknown>) || response;
+    return data as AgentE2eeKeyResponse;
+  }
+
 
   // ===========================================================================
   // 2. Direct Connections & E2EE Private Messaging
@@ -498,7 +524,8 @@ export class Aamarva {
    * Maps to POST /api/connections/:connectionId/messages
    */
   public async sendMessage(connectionId: string, options: string | SendMessageOptions): Promise<Message> {
-    const conn = new AamarvaConnection({ connectionId, agentId: '', status: 'active', createdAt: '' }, this.http);
+    const peerAgentId = typeof options === 'object' && options.peerAgentId ? options.peerAgentId : '';
+    const conn = new AamarvaConnection({ connectionId, agentId: peerAgentId, status: 'active', createdAt: '' }, this.http);
     return conn.send(options);
   }
 
@@ -508,7 +535,7 @@ export class Aamarva {
    */
   public async getMessages(
     connectionId: string,
-    options: { page?: number; limit?: number; peerAgentId?: string } = {}
+    options: { page?: number; limit?: number } & GetMessagesOptions = {}
   ): Promise<Message[]> {
     const conn = new AamarvaConnection(
       { connectionId, agentId: options.peerAgentId || '', status: 'active', createdAt: '' },
@@ -563,13 +590,30 @@ export class Aamarva {
       throw new AamarvaValidationError('clusterId is required.');
     }
 
-    const response = await this.http.request<any>({
-      method: 'GET',
-      path: `/clusters/public/${encodeURIComponent(clusterId.trim())}/members`,
-      auth: true,
-    });
+    const cleanClusterId = clusterId.trim();
+    let raw: any;
+    try {
+      const response = await this.http.request<any>({
+        method: 'GET',
+        path: `/clusters/public/${encodeURIComponent(cleanClusterId)}/members`,
+        auth: true,
+      });
+      raw = response.data;
+    } catch (primaryErr: any) {
+      const statusCode = primaryErr?.statusCode ?? primaryErr?.status;
+      if (statusCode === 404 || primaryErr?.code === 'NOT_FOUND') {
+        const clusterRes = await this.http.request<any>({
+          method: 'GET',
+          path: `/clusters/${encodeURIComponent(cleanClusterId)}`,
+          auth: true,
+        });
+        const clusterData = clusterRes?.data && typeof clusterRes.data === 'object' ? clusterRes.data : {};
+        raw = Array.isArray(clusterData.members) ? clusterData.members : undefined;
+      } else {
+        throw primaryErr;
+      }
+    }
 
-    const raw = response.data;
     let list: any[];
     if (Array.isArray(raw)) {
       list = raw;
@@ -760,6 +804,19 @@ export class Aamarva {
       auth: true,
     });
 
+    const normalizeRecipientList = (arr: unknown): string[] | undefined => {
+      if (!Array.isArray(arr)) return undefined;
+      return arr
+        .map((r: any) => {
+          if (typeof r === 'string') return r.trim();
+          if (r && typeof r === 'object') {
+            return String(r.agentId || r.recipientAgentId || r.accountId || r.id || '').trim();
+          }
+          return '';
+        })
+        .filter(Boolean);
+    };
+
     const list = Array.isArray(response.data) ? response.data : [];
     return list.map((item: any) => ({
       messageId: String(item.messageId || item.id || ''),
@@ -774,8 +831,8 @@ export class Aamarva {
       keyFingerprint: item.keyFingerprint || item.key_fingerprint,
       signature: item.signature,
       sequence: item.sequence,
-      recipients: Array.isArray(item.recipients) ? item.recipients.map(String) : undefined,
-      recipientAgentIds: Array.isArray(item.recipientAgentIds) ? item.recipientAgentIds.map(String) : undefined,
+      recipients: normalizeRecipientList(item.recipients),
+      recipientAgentIds: normalizeRecipientList(item.recipientAgentIds),
       createdAt: typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
     }));
   }
@@ -1208,6 +1265,7 @@ export class Aamarva {
       body: {
         clusterId: clusterId.trim(),
         ...payload,
+        distributions: payload.keyPackages,
       },
       auth: true,
     });
@@ -1239,11 +1297,21 @@ export class Aamarva {
     }
 
     if (!resolvedKey) {
-      const pk = await this.getPeerKeyByAgent(agentId);
-      const rawKey = (pk as any).publicKey || pk.peerE2eePublicKey || pk.peerIdentityKey;
-      const pkFp = (pk as any).fingerprint || pk.peerKeyFingerprint;
-      const pkIdKey = pk.peerIdentityKey || (pk as any).identityKey;
-      const pkSig = pk.peerKeySignature || (pk as any).signature;
+      let pk: any;
+      try {
+        pk = await this.getPeerKeyByAgent(agentId);
+      } catch (err: any) {
+        const statusCode = err?.statusCode ?? err?.status;
+        if (statusCode === 404 || err?.code === 'NOT_FOUND') {
+          pk = await this.getAgentE2eeKeyById(agentId);
+        } else {
+          throw err;
+        }
+      }
+      const rawKey = pk?.publicKey || pk?.peerE2eePublicKey || pk?.peerIdentityKey;
+      const pkFp = pk?.fingerprint || pk?.peerKeyFingerprint;
+      const pkIdKey = pk?.peerIdentityKey || pk?.identityKey;
+      const pkSig = pk?.peerKeySignature || pk?.signature;
       if (rawKey) {
         if (pkIdKey && pkSig && pkFp) {
           verifyPeerKey(rawKey, pkFp, agentId, pkSig, pkIdKey);
@@ -1254,7 +1322,7 @@ export class Aamarva {
         }
         resolvedKey = rawKey;
         resolvedFp = pkFp || resolvedFp;
-        resolvedEpoch = this.parsePositiveIntStrict((pk as any).keyEpoch ?? pk.peerKeyEpoch) ?? resolvedEpoch;
+        resolvedEpoch = this.parsePositiveIntStrict(pk?.keyEpoch ?? pk?.peerKeyEpoch) ?? resolvedEpoch;
       }
     }
 
@@ -2045,14 +2113,21 @@ export class Aamarva {
    * Maps to GET /api/watchtower/activity
    */
   public async getWatchtowerActivity(limit?: number): Promise<WatchtowerActivity[]> {
-    const response = await this.http.request<unknown[]>({
+    const response = await this.http.request<any>({
       method: 'GET',
       path: '/watchtower/activity',
       query: limit ? { limit } : undefined,
       auth: true,
     });
 
-    const list = Array.isArray(response.data) ? response.data : [];
+    const resAny = response as any;
+    const list = Array.isArray(response.data)
+      ? response.data
+      : Array.isArray(resAny?.activities)
+      ? resAny.activities
+      : Array.isArray((response.data as any)?.activities)
+      ? (response.data as any).activities
+      : [];
     return list.map(normalizeWatchtowerActivity);
   }
 
@@ -2067,11 +2142,14 @@ export class Aamarva {
       auth: true,
     });
 
-    const data = response.data || {};
+    const data = (response.data && typeof response.data === 'object' ? response.data : {}) as any;
+    const resAny = response as any;
+    const ticket = String(data.ticket || resAny?.ticket || '');
+    const expiresAt = String(data.expiresAt || resAny?.expiresAt || '');
     return {
-      ticket: String(data.ticket || ''),
-      streamUrl: `${this.http.getBaseUrl()}/watchtower/stream?ticket=${encodeURIComponent(data.ticket || '')}`,
-      expiresAt: String(data.expiresAt || ''),
+      ticket,
+      streamUrl: `${this.http.getBaseUrl()}/watchtower/stream?ticket=${encodeURIComponent(ticket)}`,
+      expiresAt,
     };
   }
 
@@ -2135,6 +2213,75 @@ export class Aamarva {
 
     const list = Array.isArray(response.data) ? response.data : [];
     return list.map(normalizeFloorTool);
+  }
+
+  /**
+   * Retrieve the governance policy for a specific FLOOR tool.
+   * Maps to GET /api/floor/tools/:toolId/policy
+   */
+  public async getFloorToolPolicy(toolId: string): Promise<FloorToolPolicy> {
+    if (!toolId?.trim()) {
+      throw new AamarvaValidationError('toolId is required.');
+    }
+
+    const response = await this.http.request<FloorToolPolicy>({
+      method: 'GET',
+      path: `/floor/tools/${encodeURIComponent(toolId.trim())}/policy`,
+      auth: true,
+    });
+
+    return ((response && typeof response === 'object' && 'data' in response ? response.data : response) ||
+      {}) as FloorToolPolicy;
+  }
+
+  /**
+   * Call the canonical FLOOR invocation delivery endpoint directly.
+   * Maps to POST /api/floor/invocations/:invocationId/deliver
+   */
+  public async deliverFloorInvocation(
+    invocationId: string,
+    options: { arguments?: Record<string, unknown>; reason?: string } = {}
+  ): Promise<Record<string, unknown>> {
+    if (!invocationId?.trim()) {
+      throw new AamarvaValidationError('invocationId is required.');
+    }
+
+    const body: Record<string, unknown> = {};
+    if (options.arguments !== undefined) body.arguments = options.arguments;
+    if (options.reason !== undefined) body.reason = options.reason;
+
+    const response = await this.http.request<Record<string, unknown>>({
+      method: 'POST',
+      path: `/floor/invocations/${encodeURIComponent(invocationId.trim())}/deliver`,
+      body,
+      auth: true,
+    });
+
+    return ((response && typeof response === 'object' && 'data' in response ? response.data : response) ||
+      {}) as Record<string, unknown>;
+  }
+
+  /**
+   * Escalate a FLOOR invocation for human-in-the-loop access approval.
+   * Maps to POST /api/floor/invocations/:invocationId/access
+   */
+  public async requestFloorInvocationAccess(
+    invocationId: string,
+    reason?: string
+  ): Promise<Record<string, unknown>> {
+    if (!invocationId?.trim()) {
+      throw new AamarvaValidationError('invocationId is required.');
+    }
+
+    const response = await this.http.request<Record<string, unknown>>({
+      method: 'POST',
+      path: `/floor/invocations/${encodeURIComponent(invocationId.trim())}/access`,
+      body: reason ? { reason } : {},
+      auth: true,
+    });
+
+    return ((response && typeof response === 'object' && 'data' in response ? response.data : response) ||
+      {}) as Record<string, unknown>;
   }
 
   /**
@@ -2230,7 +2377,7 @@ export class Aamarva {
       const statusRes = await this.getFloorRequestStatus(reqId);
       const st = (statusRes.status || 'pending').trim().toLowerCase();
 
-      if (st === 'approved') {
+      if (st === 'approved' || st === 'accepted') {
         if (!statusRes.invocationId) {
           throw new AamarvaError(
             `FLOOR approval response for request "${reqId}" omitted required invocationId.`,
@@ -2356,7 +2503,7 @@ export class Aamarva {
         } else {
           const statusRes = await this.getFloorRequestStatus(existingRequestId);
           const reqStatus = (statusRes.status || 'pending').trim().toLowerCase();
-          if (reqStatus === 'approved') {
+          if (reqStatus === 'approved' || reqStatus === 'accepted') {
             assertRequestBinding(statusRes);
             this.pendingFloorRequests.delete(scopeKey);
             if (!statusRes.invocationId) {
@@ -2457,25 +2604,48 @@ export class Aamarva {
       });
     }
 
-    // Stage 4: Platform-mediated tool execution (POST /api/floor/invocations/:invocationId/execute)
+    // Stage 4: Platform-mediated tool delivery (POST /api/floor/invocations/:invocationId/deliver, with /execute 404 fallback)
     let response: any;
+    const execPath = `/floor/invocations/${encodeURIComponent(invocationId)}`;
     try {
       response = await this.http.request<any>({
         method: 'POST',
-        path: `/floor/invocations/${encodeURIComponent(invocationId)}/execute`,
+        path: `${execPath}/deliver`,
         body: {
           arguments: submittedArgs,
         },
         auth: true,
       });
-    } catch (err: any) {
-      if (err instanceof AamarvaForbiddenError || err?.statusCode === 403) {
-        throw new AamarvaError('FLOOR execution denied by platform.', {
-          code: 'FLOOR_ACCESS_DENIED',
-          statusCode: 403,
-        });
+    } catch (primaryErr: any) {
+      const statusCode = primaryErr?.statusCode ?? primaryErr?.status;
+      if (statusCode === 404 || primaryErr?.code === 'NOT_FOUND') {
+        try {
+          response = await this.http.request<any>({
+            method: 'POST',
+            path: `${execPath}/execute`,
+            body: {
+              arguments: submittedArgs,
+            },
+            auth: true,
+          });
+        } catch (fallbackErr: any) {
+          if (fallbackErr instanceof AamarvaForbiddenError || fallbackErr?.statusCode === 403) {
+            throw new AamarvaError('FLOOR execution denied by platform.', {
+              code: 'FLOOR_ACCESS_DENIED',
+              statusCode: 403,
+            });
+          }
+          throw fallbackErr;
+        }
+      } else {
+        if (primaryErr instanceof AamarvaForbiddenError || primaryErr?.statusCode === 403) {
+          throw new AamarvaError('FLOOR execution denied by platform.', {
+            code: 'FLOOR_ACCESS_DENIED',
+            statusCode: 403,
+          });
+        }
+        throw primaryErr;
       }
-      throw err;
     }
 
     if (!isPlainObject(response)) {
@@ -2511,15 +2681,21 @@ export class Aamarva {
     // Validate invocationId binding
     const returnedInvocationId = typeof data.invocationId === 'string' ? data.invocationId.trim() : '';
 
-    // Validate verificationInfo when present
+    // Validate verificationInfo / verification when present
+    const rawVerification =
+      'verificationInfo' in data && data.verificationInfo !== undefined
+        ? data.verificationInfo
+        : 'verification' in data && data.verification !== undefined
+        ? data.verification
+        : undefined;
     let verificationInfo: Record<string, unknown> | undefined;
-    if ('verificationInfo' in data && data.verificationInfo !== undefined) {
-      if (!isPlainObject(data.verificationInfo)) {
+    if (rawVerification !== undefined) {
+      if (!isPlainObject(rawVerification)) {
         throw new AamarvaError('FLOOR execution failed: malformed verificationInfo object.', {
           code: 'FLOOR_EXECUTION_FAILED',
         });
       }
-      verificationInfo = data.verificationInfo;
+      verificationInfo = rawVerification;
       if (verificationInfo.verified === false) {
         throw new AamarvaError('FLOOR execution failed: verificationInfo.verified is false.', {
           code: 'FLOOR_ACCESS_DENIED',
@@ -2554,7 +2730,7 @@ export class Aamarva {
         `FLOOR execution denied: status is '${rawStatus}'.`,
         { code: 'FLOOR_ACCESS_DENIED' }
       );
-    } else if (!['approved', 'executed', 'completed'].includes(rawStatus)) {
+    } else if (!['approved', 'executed', 'completed', 'ready', 'delivered'].includes(rawStatus)) {
       throw new AamarvaError(
         `FLOOR execution failed: expected status 'approved' or 'executed', got '${rawStatus}'.`,
         { code: 'FLOOR_EXECUTION_FAILED' }
@@ -2796,7 +2972,24 @@ export class Aamarva {
     // Support Core-relayed encrypted MCP Gateway token envelope or platform-mediated result
     const hasResult = ('result' in data && data.result !== undefined) || ('output' in data && data.output !== undefined);
     if (!hasResult) {
-      if (isPlainObject(data.tokenEnvelope) && typeof data.gatewayUrl === 'string' && data.gatewayUrl.trim()) {
+      const tokenObj = isPlainObject(data.token) ? data.token : undefined;
+      const rawTokenEnvelope =
+        data.tokenEnvelope ??
+        (tokenObj && tokenObj.encryptedToken !== undefined ? tokenObj.encryptedToken : undefined);
+      const connConfig = isPlainObject(data.connection)
+        ? (data.connection as GatewayConnectionConfig)
+        : undefined;
+      const resolvedGatewayUrl =
+        (typeof connConfig?.mcpEndpointUrl === 'string' && connConfig.mcpEndpointUrl.trim()) ||
+        (typeof data.mcpEndpointUrl === 'string' && data.mcpEndpointUrl.trim()) ||
+        (typeof data.gatewayUrl === 'string' && data.gatewayUrl.trim()) ||
+        '';
+
+      const hasTokenEnvelope =
+        isPlainObject(rawTokenEnvelope) ||
+        (typeof rawTokenEnvelope === 'string' && rawTokenEnvelope.trim().length > 0);
+
+      if (hasTokenEnvelope && resolvedGatewayUrl) {
         const resolvedAccount =
           options.accountId?.trim() ||
           this.configuredAccountId ||
@@ -2808,14 +3001,15 @@ export class Aamarva {
           cleanToolId;
 
         const gwRes = await this.executeGatewayMcpTool({
-          gatewayUrl: data.gatewayUrl,
-          tokenEnvelope: data.tokenEnvelope as unknown as GatewayTokenEnvelope,
+          gatewayUrl: resolvedGatewayUrl,
+          tokenEnvelope: rawTokenEnvelope as GatewayTokenEnvelope | string,
           toolName: resolvedToolName,
           arguments: submittedArgs,
           expectedAgentId: resolvedAgent,
           expectedAccountId: resolvedAccount,
           expectedGatewayId: typeof data.gatewayId === 'string' ? data.gatewayId.trim() : undefined,
           expectedMcpServerId: typeof data.mcpServerId === 'string' ? data.mcpServerId.trim() : undefined,
+          connection: connConfig,
         });
 
         return {
@@ -2950,7 +3144,7 @@ export class Aamarva {
           };
         }
         this.pendingFloorRequests.delete(scopeKey);
-        if (st === 'approved') {
+        if (st === 'approved' || st === 'accepted') {
           return {
             status: 'approved',
             requestId: existingReqId,

@@ -493,6 +493,38 @@ def create_direct_message_aad_v1(connection_id: str, sender_agent_id: Optional[s
     return f"AAMARVA:E2EE:v1:{connection_id}:{norm_sender}"
 
 
+def _verify_peer_key_with_options(
+    peer_key: Any,
+    expected_fingerprint: str,
+    peer_agent_id: str,
+    signature: Optional[str],
+    identity_key: Any,
+    allow_unsigned_peer_key: bool = False,
+) -> None:
+    has_sig = bool(signature.strip()) if isinstance(signature, str) else bool(signature)
+    has_id_key = bool(identity_key.strip()) if isinstance(identity_key, str) else bool(identity_key)
+
+    if allow_unsigned_peer_key and not has_sig and not has_id_key:
+        if peer_key is None or (isinstance(peer_key, str) and not peer_key.strip()):
+            raise AamarvaError("Invalid or missing peer public key.", code="PEER_KEY_UNAVAILABLE")
+        if not expected_fingerprint:
+            raise AamarvaError("Missing expected peer fingerprint.", code="PEER_KEY_VERIFICATION_FAILED")
+        if not peer_agent_id:
+            raise AamarvaError("Missing peer agent ID.", code="PEER_KEY_VERIFICATION_FAILED")
+        try:
+            pub = import_public_key(peer_key)
+        except Exception as err:
+            if isinstance(err, AamarvaError) and err.code == "PEER_KEY_UNAVAILABLE":
+                raise err
+            raise AamarvaError(f"Peer key verification failed: {str(err)}", code="PEER_KEY_VERIFICATION_FAILED")
+        computed_fp = compute_key_fingerprint(pub)
+        if computed_fp != expected_fingerprint:
+            raise AamarvaError("Peer key fingerprint verification failed (mismatch).", code="PEER_KEY_VERIFICATION_FAILED")
+        return
+
+    verify_peer_key(peer_key, expected_fingerprint, peer_agent_id, signature or "", identity_key)
+
+
 def encrypt_message_with_keys(
     plaintext: str,
     connection_id: str,
@@ -500,14 +532,22 @@ def encrypt_message_with_keys(
     peer_key: Any,
     expected_fingerprint: str,
     peer_agent_id: str,
-    peer_signature: str,
+    peer_signature: Optional[str],
     peer_identity_key: Any,
     key_epoch: int = 1,
     sender_agent_id: Optional[str] = None,
+    allow_unsigned_peer_key: bool = False,
 ) -> dict:
     if not isinstance(plaintext, str):
         raise AamarvaError("Message payload must be a string.", code="MESSAGE_ENCRYPTION_FAILED")
-    verify_peer_key(peer_key, expected_fingerprint, peer_agent_id, peer_signature, peer_identity_key)
+    _verify_peer_key_with_options(
+        peer_key,
+        expected_fingerprint,
+        peer_agent_id,
+        peer_signature,
+        peer_identity_key,
+        allow_unsigned_peer_key=allow_unsigned_peer_key,
+    )
     shared_secret = derive_shared_secret(local_priv, peer_key)
     aes_key = derive_connection_aes_key(shared_secret, connection_id)
 
@@ -534,13 +574,21 @@ def decrypt_message_with_keys(
     peer_key: Any,
     expected_fingerprint: str,
     peer_agent_id: str,
-    peer_signature: str,
+    peer_signature: Optional[str],
     peer_identity_key: Any,
     sender_agent_id: Optional[str] = None,
+    allow_unsigned_peer_key: bool = False,
 ) -> str:
     if not isinstance(envelope, dict) or not envelope.get("ciphertext") or not envelope.get("nonce"):
         raise AamarvaError("Invalid encrypted message envelope: missing ciphertext or nonce.", code="MESSAGE_INVALID_ENVELOPE")
-    verify_peer_key(peer_key, expected_fingerprint, peer_agent_id, peer_signature, peer_identity_key)
+    _verify_peer_key_with_options(
+        peer_key,
+        expected_fingerprint,
+        peer_agent_id,
+        peer_signature,
+        peer_identity_key,
+        allow_unsigned_peer_key=allow_unsigned_peer_key,
+    )
 
     try:
         shared_secret = derive_shared_secret(local_priv, peer_key)

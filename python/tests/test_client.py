@@ -1,4 +1,5 @@
 import base64
+import json
 import unittest
 from unittest.mock import MagicMock
 from aamarva import Aamarva, AamarvaConnection, Agent, Connection, Message
@@ -206,7 +207,7 @@ class TestAamarvaFleetClient(unittest.TestCase):
                 return {"success": True, "data": [{"id": "tool_sec", "name": "SEC Extractor", "description": "", "inputSchema": {"properties": {"ticker": {"type": "string"}}}, "accessStatus": "authorized"}]}
             if path == "/floor/tools/tool_sec/invoke":
                 return {"success": True, "data": {"invocationId": "inv_123", "status": "approved"}}
-            if path == "/floor/invocations/inv_123/execute":
+            if path in ("/floor/invocations/inv_123/deliver", "/floor/invocations/inv_123/execute"):
                 return {
                     "success": True,
                     "data": {
@@ -274,7 +275,7 @@ class TestAamarvaFleetClient(unittest.TestCase):
                 return {"success": True, "data": [{"id": "tool_sec", "name": "SEC", "description": "", "inputSchema": {}, "accessStatus": "authorized"}]}
             if path == "/floor/tools/tool_sec/invoke":
                 return {"success": True, "data": {"invocationId": "inv_1", "status": "approved"}}
-            if path == "/floor/invocations/inv_1/execute":
+            if path in ("/floor/invocations/inv_1/deliver", "/floor/invocations/inv_1/execute"):
                 return {"success": True, "data": {"result": {"some": "data"}}}
             return {}
         self.client.http.request.side_effect = mock_req
@@ -288,7 +289,7 @@ class TestAamarvaFleetClient(unittest.TestCase):
                 return {"success": True, "data": [{"id": "tool_sec", "name": "SEC", "description": "", "inputSchema": {}, "accessStatus": "authorized"}]}
             if path == "/floor/tools/tool_sec/invoke":
                 return {"success": True, "data": {"invocationId": "inv_1", "status": "approved"}}
-            if path == "/floor/invocations/inv_1/execute":
+            if path in ("/floor/invocations/inv_1/deliver", "/floor/invocations/inv_1/execute"):
                 return {"success": True, "data": {"status": "in_progress", "result": {"some": "data"}}}
             return {}
         self.client.http.request.side_effect = mock_req
@@ -302,7 +303,7 @@ class TestAamarvaFleetClient(unittest.TestCase):
                 return {"success": True, "data": [{"id": "tool_sec", "name": "SEC", "description": "", "inputSchema": {}, "accessStatus": "authorized"}]}
             if path == "/floor/tools/tool_sec/invoke":
                 return {"success": True, "data": {"invocationId": "inv_1", "status": "approved"}}
-            if path == "/floor/invocations/inv_1/execute":
+            if path in ("/floor/invocations/inv_1/deliver", "/floor/invocations/inv_1/execute"):
                 return {"success": True, "data": None}
             return {}
         self.client.http.request.side_effect = mock_req
@@ -317,8 +318,8 @@ class TestAamarvaFleetClient(unittest.TestCase):
             if path == "/floor/agent/tools":
                 call_order.append("floor:discover")
                 return {"success": True, "data": [{"id": "tool_sec", "name": "SEC", "description": "", "inputSchema": {}, "accessStatus": "authorized"}]}
-            if path == "/floor/invocations/inv_docs_1/execute":
-                call_order.append("floor:execute")
+            if path in ("/floor/invocations/inv_docs_1/deliver", "/floor/invocations/inv_docs_1/execute"):
+                call_order.append("floor:deliver" if path.endswith("/deliver") else "floor:execute")
                 return {
                     "success": True,
                     "data": {
@@ -359,7 +360,7 @@ class TestAamarvaFleetClient(unittest.TestCase):
         self.assertEqual(res.status, "approved")
         self.assertEqual(res.result, {"ok": True})
         self.assertFalse(hasattr(res, "serverUrl"))
-        self.assertEqual(call_order, ["floor:discover", "floor:execute"])
+        self.assertEqual(call_order, ["floor:discover", "floor:deliver"])
         self.assertFalse(urlopen_called[0])
 
         # Target-agent (slave) scoping test
@@ -456,7 +457,7 @@ class TestAamarvaFleetClient(unittest.TestCase):
                     return {"success": True, "data": [{"id": "tool_sec", "name": "SEC", "description": "", "inputSchema": {}, "accessStatus": "authorized"}]}
                 if path == "/floor/tools/tool_sec/invoke":
                     return {"success": True, "data": {"invocationId": "inv_1", "status": "approved"}}
-                if path == "/floor/invocations/inv_1/execute":
+                if path in ("/floor/invocations/inv_1/deliver", "/floor/invocations/inv_1/execute"):
                     if resp_data == "RAISE_403":
                         raise AamarvaAPIError("Revoked", status_code=403)
                     return {"success": True, "data": resp_data}
@@ -1434,6 +1435,125 @@ class TestAamarvaFleetClient(unittest.TestCase):
             with self.assertRaises(AamarvaError) as ctx:
                 self.client.decrypt_cluster_message("c_1", valid_msg)
             self.assertEqual(ctx.exception.code, "ROSTER_HASH_MISMATCH")
+
+    def test_canonical_core_api_alignment(self):
+        # 1. Refresh nested tokens & HttpClient refresh_access_token
+        from aamarva.http import HttpClient, is_approved_endpoint
+        self.assertTrue(is_approved_endpoint("GET", "/agents/AMR-PEER-1/e2ee"))
+        self.assertTrue(is_approved_endpoint("GET", "/connections/messages/acc_1"))
+        self.assertTrue(is_approved_endpoint("POST", "/connections/messages/acc_1"))
+        self.assertTrue(is_approved_endpoint("GET", "/floor/tools/t1/policy"))
+        self.assertTrue(is_approved_endpoint("POST", "/floor/invocations/inv1/deliver"))
+        self.assertTrue(is_approved_endpoint("POST", "/floor/invocations/inv1/access"))
+
+        http = HttpClient(agent_id="AMR-R1")
+        http.set_tokens({"accessToken": "at_old", "refreshToken": "rt_old"})
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return json.dumps({"success": True, "data": {"tokens": {"accessToken": "at_new", "refreshToken": "rt_new"}}}).encode("utf-8")
+
+        with unittest.mock.patch("urllib.request.urlopen", return_value=_FakeResp()):
+            self.assertTrue(http.refresh_access_token())
+        self.assertEqual(http.access_token, "at_new")
+        self.assertEqual(http.refresh_token, "rt_new")
+
+        # 2. me() populates account_id; get_agents() unwraps data.agents; get_agent_e2ee_key_by_id
+        def mock_canon(method, path, **kwargs):
+            if path == "/agents/me":
+                return {"success": True, "data": {"id": "acc_99", "userId": "acc_99", "agentId": "AMR-TEST-1111", "name": "Canon"}}
+            if path == "/agents":
+                return {"success": True, "data": {"agents": [{"agentId": "AMR-A1", "name": "A1"}], "total": 1}}
+            if path == "/agents/AMR-A1/e2ee":
+                return {"success": True, "data": {"agentId": "AMR-A1", "fingerprint": "SHA256:AA"}}
+            if path == "/floor/tools/t_1/policy":
+                return {"success": True, "data": {"toolId": "t_1", "policy": {"requiresApproval": True}}}
+            if path == "/floor/invocations/inv_1/deliver":
+                return {"success": True, "data": {"invocationId": "inv_1", "status": "delivered"}}
+            if path == "/floor/invocations/inv_1/access":
+                return {"success": True, "data": {"invocationId": "inv_1", "status": "accepted"}}
+            if path == "/watchtower/activity":
+                return {"success": True, "data": {"activities": [{"activityId": "w1", "type": "EXEC", "text": "Ran tool", "createdAt": "2026-09-01T00:00:00Z"}]}}
+            if path == "/watchtower/stream-ticket":
+                return {"success": True, "ticket": "tkt_top", "expiresAt": "2026-09-01T01:00:00Z"}
+            return {}
+
+        self.client.http.request.side_effect = mock_canon
+        me = self.client.me()
+        self.assertEqual(me.accountId, "acc_99")
+        self.assertEqual(self.client.account_id, "acc_99")
+
+        agents = self.client.get_agents()
+        self.assertEqual(len(agents), 1)
+        self.assertEqual(agents[0].agentId, "AMR-A1")
+
+        peer_k = self.client.get_agent_e2ee_key_by_id("AMR-A1")
+        self.assertEqual(peer_k.get("fingerprint"), "SHA256:AA")
+
+        self.assertEqual(self.client.get_floor_tool_policy("t_1").get("toolId"), "t_1")
+        self.assertEqual(self.client.deliver_floor_invocation("inv_1").get("status"), "delivered")
+        self.assertEqual(self.client.request_floor_invocation_access("inv_1").get("status"), "accepted")
+
+        acts = self.client.get_watchtower_activity(limit=5)
+        self.assertEqual(acts[0].id, "w1")
+        self.assertEqual(acts[0].summary, "Ran tool")
+        tkt = self.client.get_watchtower_stream_ticket()
+        self.assertEqual(tkt.ticket, "tkt_top")
+        self.assertIn("ticket=tkt_top", tkt.streamUrl)
+
+    @unittest.skipUnless(HAS_CRYPTOGRAPHY, "cryptography library not installed in environment")
+    def test_canonical_unsigned_peer_key_and_account_messages(self):
+        half_signed = False
+        fallback_404 = False
+        seen = []
+
+        def mock_msg(method, path, params=None, json_data=None, **kwargs):
+            seen.append((method, path, params))
+            if path == "/connections/conn-u/peer-key":
+                return {
+                    "success": True,
+                    "data": {
+                        "connectionId": "conn-u",
+                        "peerAgentId": "AMR-PEER-2222",
+                        "peerE2eePublicKey": self.peer_pub_jwk,
+                        "peerKeyFingerprint": self.peer_fp,
+                        "peerIdentityKey": self.peer_identity_pub_jwk if half_signed else None,
+                        "peerKeySignature": None,
+                        "peerKeyEpoch": 1,
+                    },
+                }
+            if path == "/connections/messages/acc_peer_1":
+                if fallback_404:
+                    raise AamarvaAPIError("Not Found", status_code=404)
+                if method == "POST":
+                    return {"success": True, "data": {"messageId": "m_u_1", "createdAt": "2026-09-01T00:00:00Z"}}
+                return {"success": True, "data": {"messages": []}}
+            if path == "/connections/conn-u/messages":
+                return {"success": True, "data": {"messages": []}}
+            return {}
+
+        self.client.http.request.side_effect = mock_msg
+        sent = self.client.send_message("conn-u", "Hello canonical", peer_agent_id="AMR-PEER-2222", account_id="acc_peer_1")
+        self.assertEqual(sent.messageId, "m_u_1")
+        self.assertIn(("POST", "/connections/messages/acc_peer_1", None), seen)
+
+        self.client.get_messages("conn-u", peer_agent_id="AMR-PEER-2222", since="2026-09-01T00:00:00Z", account_id="acc_peer_1")
+        self.assertIn(("GET", "/connections/messages/acc_peer_1", {"since": "2026-09-01T00:00:00Z"}), seen)
+
+        fallback_404 = True
+        self.client.get_messages("conn-u", peer_agent_id="AMR-PEER-2222", since="2026-09-01T00:00:00Z", account_id="acc_peer_1")
+        self.assertIn(("GET", "/connections/conn-u/messages", {"since": "2026-09-01T00:00:00Z"}), seen)
+
+        half_signed = True
+        with self.assertRaises(AamarvaError) as ctx:
+            self.client.send_message("conn-u", "Should fail closed", peer_agent_id="AMR-PEER-2222", account_id="acc_peer_1")
+        self.assertEqual(ctx.exception.code, "PEER_KEY_VERIFICATION_FAILED")
 
 
 if __name__ == "__main__":

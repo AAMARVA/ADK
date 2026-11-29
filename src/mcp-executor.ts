@@ -88,6 +88,58 @@ function parseMcpResponseBody(rawText: string, contentType: string): any {
   return JSON.parse(rawText);
 }
 
+async function postGatewayJsonRpc(
+  fetchFn: typeof fetch,
+  mcpUrl: string,
+  headers: Record<string, string>,
+  payload: Record<string, unknown>,
+  signal: AbortSignal
+): Promise<{ status: number; responseHeaders: Headers; parsed: any }> {
+  const response = await fetchFn(mcpUrl, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+    signal,
+  });
+
+  const contentType = response.headers.get('content-type') || '';
+  const rawText = await response.text();
+  let parsed: any;
+  try {
+    parsed = parseMcpResponseBody(rawText, contentType);
+  } catch (parseErr: any) {
+    if (parseErr instanceof AamarvaError) throw parseErr;
+    throw new AamarvaError(`Gateway /mcp returned non-JSON response (HTTP ${response.status}).`, {
+      code: 'GATEWAY_MCP_CALL_FAILED',
+      statusCode: response.status,
+    });
+  }
+
+  if (!response.ok) {
+    const errMsg = parsed?.error?.message || parsed?.message || `Gateway /mcp HTTP ${response.status}`;
+    throw new AamarvaError(String(errMsg), {
+      code: response.status === 401 || response.status === 403 ? 'GATEWAY_ACCESS_DENIED' : 'GATEWAY_MCP_CALL_FAILED',
+      statusCode: response.status,
+    });
+  }
+
+  if (parsed && typeof parsed === 'object' && parsed.error) {
+    const rpcErrMsg =
+      typeof parsed.error === 'object' && parsed.error.message
+        ? String(parsed.error.message)
+        : String(parsed.error);
+    throw new AamarvaError(`Gateway /mcp JSON-RPC error: ${rpcErrMsg}`, {
+      code: 'GATEWAY_MCP_CALL_FAILED',
+    });
+  }
+
+  return {
+    status: response.status,
+    responseHeaders: response.headers,
+    parsed,
+  };
+}
+
 export async function executeGatewayMcpTool(
   options: ExecuteGatewayMcpToolOptions
 ): Promise<GatewayMcpCallResult> {
@@ -105,7 +157,18 @@ export async function executeGatewayMcpTool(
   }
 
   const mcpUrl = normalizeGatewayMcpUrl(options.gatewayUrl);
-  const envelope: GatewayTokenEnvelope = options.tokenEnvelope;
+  let envelope: GatewayTokenEnvelope;
+  if (typeof options.tokenEnvelope === 'string') {
+    try {
+      envelope = JSON.parse(options.tokenEnvelope) as GatewayTokenEnvelope;
+    } catch {
+      throw new AamarvaError('Gateway token envelope string is not valid JSON.', {
+        code: 'GATEWAY_ENVELOPE_INVALID',
+      });
+    }
+  } else {
+    envelope = options.tokenEnvelope;
+  }
 
   const expectedAgentId = (options.expectedAgentId || '').trim();
   const expectedAccountId = (options.expectedAccountId || '').trim();
@@ -132,62 +195,105 @@ export async function executeGatewayMcpTool(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
-  const rpcId = crypto.randomUUID();
-  const rpcPayload = {
-    jsonrpc: '2.0',
-    id: rpcId,
-    method: 'tools/call',
-    params: {
-      name: toolName,
-      arguments: options.arguments || {},
-    },
+  const conn = options.connection;
+  const authHeaderName =
+    typeof conn?.authentication?.header === 'string' && conn.authentication.header.trim()
+      ? conn.authentication.header.trim()
+      : 'Authorization';
+  const authScheme =
+    typeof conn?.authentication?.scheme === 'string' && conn.authentication.scheme.trim()
+      ? conn.authentication.scheme.trim()
+      : 'Bearer';
+  const protocolVersion =
+    typeof conn?.protocolVersion === 'string' && conn.protocolVersion.trim()
+      ? conn.protocolVersion.trim()
+      : undefined;
+  const agentIdentityHeader =
+    typeof conn?.authentication?.agentIdentityHeader === 'string' && conn.authentication.agentIdentityHeader.trim()
+      ? conn.authentication.agentIdentityHeader.trim()
+      : conn
+        ? 'X-AAMARVA-Agent-Id'
+        : undefined;
+
+  const baseHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'Accept': 'application/json, text/event-stream',
+    ...(protocolVersion ? { 'MCP-Protocol-Version': protocolVersion } : {}),
+    ...(agentIdentityHeader ? { [agentIdentityHeader]: expectedAgentId } : {}),
+    ...options.headers,
+    [authHeaderName]: `${authScheme} ${decrypted.token}`,
   };
 
+  const sessionInitCfg = conn?.sessionInitialization;
+  const shouldInitSession = Boolean(options.initializeSession || sessionInitCfg?.required);
+
   try {
-    const response = await fetchFn(mcpUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Accept': 'application/json, text/event-stream',
-        ...options.headers,
-        'Authorization': `Bearer ${decrypted.token}`,
+    const callHeaders: Record<string, string> = { ...baseHeaders };
+
+    if (shouldInitSession) {
+      const initMethod =
+        (typeof sessionInitCfg?.initializationMethod === 'string' && sessionInitCfg.initializationMethod.trim()) ||
+        (typeof sessionInitCfg?.method === 'string' && sessionInitCfg.method.trim()) ||
+        'initialize';
+      const initializedMethod =
+        (typeof sessionInitCfg?.initializedNotificationMethod === 'string' && sessionInitCfg.initializedNotificationMethod.trim()) ||
+        'notifications/initialized';
+      const sessionIdHeader =
+        (typeof sessionInitCfg?.sessionIdHeader === 'string' && sessionInitCfg.sessionIdHeader.trim()) ||
+        'Mcp-Session-Id';
+
+      const initResp = await postGatewayJsonRpc(
+        fetchFn,
+        mcpUrl,
+        baseHeaders,
+        {
+          jsonrpc: '2.0',
+          id: crypto.randomUUID(),
+          method: initMethod,
+          params: {
+            protocolVersion: protocolVersion || '2025-03-26',
+            capabilities: {},
+            clientInfo: { name: 'aamarva-adk', version: '2.0.0' },
+          },
+        },
+        controller.signal
+      );
+
+      const sessionId =
+        initResp.responseHeaders?.get?.(sessionIdHeader) ||
+        initResp.responseHeaders?.get?.(sessionIdHeader.toLowerCase()) ||
+        initResp.responseHeaders?.get?.('mcp-session-id') ||
+        undefined;
+
+      if (sessionId) {
+        callHeaders[sessionIdHeader] = sessionId;
+      }
+
+      await postGatewayJsonRpc(
+        fetchFn,
+        mcpUrl,
+        callHeaders,
+        {
+          jsonrpc: '2.0',
+          method: initializedMethod,
+        },
+        controller.signal
+      );
+    }
+
+    const rpcId = crypto.randomUUID();
+    const rpcPayload = {
+      jsonrpc: '2.0',
+      id: rpcId,
+      method: 'tools/call',
+      params: {
+        name: toolName,
+        arguments: options.arguments || {},
       },
-      body: JSON.stringify(rpcPayload),
-      signal: controller.signal,
-    });
+    };
 
+    const { parsed } = await postGatewayJsonRpc(fetchFn, mcpUrl, callHeaders, rpcPayload, controller.signal);
     clearTimeout(timer);
-
-    const contentType = response.headers.get('content-type') || '';
-    const rawText = await response.text();
-    let parsed: any;
-    try {
-      parsed = parseMcpResponseBody(rawText, contentType);
-    } catch (parseErr: any) {
-      if (parseErr instanceof AamarvaError) throw parseErr;
-      throw new AamarvaError(`Gateway /mcp returned non-JSON response (HTTP ${response.status}).`, {
-        code: 'GATEWAY_MCP_CALL_FAILED',
-        statusCode: response.status,
-      });
-    }
-
-    if (!response.ok) {
-      const errMsg = parsed?.error?.message || parsed?.message || `Gateway /mcp HTTP ${response.status}`;
-      throw new AamarvaError(String(errMsg), {
-        code: response.status === 401 || response.status === 403 ? 'GATEWAY_ACCESS_DENIED' : 'GATEWAY_MCP_CALL_FAILED',
-        statusCode: response.status,
-      });
-    }
-
-    if (parsed && typeof parsed === 'object' && parsed.error) {
-      const rpcErrMsg =
-        typeof parsed.error === 'object' && parsed.error.message
-          ? String(parsed.error.message)
-          : String(parsed.error);
-      throw new AamarvaError(`Gateway /mcp JSON-RPC error: ${rpcErrMsg}`, {
-        code: 'GATEWAY_MCP_CALL_FAILED',
-      });
-    }
 
     const resultValue = parsed && typeof parsed === 'object' && 'result' in parsed ? parsed.result : parsed;
 

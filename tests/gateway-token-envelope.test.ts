@@ -509,7 +509,7 @@ async function runGatewayTokenEnvelopeTests() {
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
     }
-    if (url.endsWith('/floor/invocations/inv_gw_relayed_1/execute')) {
+    if (url.endsWith('/floor/invocations/inv_gw_relayed_1/deliver')) {
       return new Response(
         JSON.stringify({
           success: true,
@@ -559,7 +559,91 @@ async function runGatewayTokenEnvelopeTests() {
   const clientPlain = client.decryptGatewayTokenEnvelope(activeEnv, { toolName: 'sec_edgar_filing' });
   assert.strictEqual(clientPlain.token, fixture.active.expectedPlaintext.token);
 
-  console.log('✓ Core-relayed FLOOR -> Gateway /mcp execution verified.');
+  // Canonical Core payload: status='ready', token.encryptedToken, connection.mcpEndpointUrl, and sessionInitialization handshake + 404 /deliver -> /execute fallback
+  const sessionTrace: Array<{ method: string; sessionHeader?: string; protocolHeader?: string; agentHeader?: string }> = [];
+  const canonicalSessionFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const headers = (init?.headers || {}) as Record<string, string>;
+    if (url.includes('gw.aamarva.com')) {
+      const body = JSON.parse(String(init?.body || '{}'));
+      sessionTrace.push({
+        method: body.method,
+        sessionHeader: headers['Mcp-Session-Id'],
+        protocolHeader: headers['MCP-Protocol-Version'],
+        agentHeader: headers['X-AAMARVA-Agent-Id'],
+      });
+      if (body.method === 'initialize') {
+        return new Response(
+          JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26', capabilities: {} } }),
+          { status: 200, headers: { 'Content-Type': 'application/json', 'mcp-session-id': 'sess_ts_01' } }
+        );
+      }
+      if (body.method === 'notifications/initialized') {
+        return new Response('', { status: 202 });
+      }
+      return new Response(
+        JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text: 'Session OK' }] } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.endsWith('/floor/invocations/inv_gw_relayed_1/deliver')) {
+      return new Response(JSON.stringify({ success: false, message: 'Not Found' }), { status: 404 });
+    }
+    if (url.endsWith('/floor/invocations/inv_gw_relayed_1/execute')) {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            status: 'ready',
+            invocationId: 'inv_gw_relayed_1',
+            toolId: 'tool_sec_edgar',
+            tool: { id: 'tool_sec_edgar', name: 'sec_edgar_search' },
+            agentId: 'AMR-GW-ALPHA-01',
+            accountId: 'acc_fleet_owner_9001',
+            approvedArguments: { ticker: 'AAPL' },
+            verification: { verified: true, toolId: 'tool_sec_edgar', agentId: 'AMR-GW-ALPHA-01' },
+            grant: {
+              grantId: 'grant_gw_2',
+              status: 'active',
+              toolId: 'tool_sec_edgar',
+              agentId: 'AMR-GW-ALPHA-01',
+              scope: 'read:sec_edgar',
+              expiresAt: '2035-01-01T00:00:00.000Z',
+            },
+            gatewayId: 'gw_prod_us_east_01',
+            mcpServerId: 'srv_sec_edgar_01',
+            token: { encryptedToken: activeEnv },
+            connection: {
+              mcpEndpointUrl: 'https://gw.aamarva.com/mcp',
+              protocolVersion: '2025-03-26',
+              sessionInitialization: { required: true },
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return relayedFetch(input, init);
+  };
+
+  const sessionClient = new Aamarva({
+    agentId: 'AMR-GW-ALPHA-01',
+    accountId: 'acc_fleet_owner_9001',
+    apiKey: 'sk_test_gw',
+    fetch: canonicalSessionFetch,
+  });
+  const sessionRes = await sessionClient.executeFloorTool('tool_sec_edgar', { ticker: 'AAPL' });
+  assert.strictEqual(sessionRes.status, 'executed');
+  assert.deepStrictEqual(sessionRes.result, { content: [{ type: 'text', text: 'Session OK' }] });
+  assert.deepStrictEqual(
+    sessionTrace.map((s) => s.method),
+    ['initialize', 'notifications/initialized', 'tools/call']
+  );
+  assert.strictEqual(sessionTrace[2].sessionHeader, 'sess_ts_01');
+  assert.strictEqual(sessionTrace[2].protocolHeader, '2025-03-26');
+  assert.strictEqual(sessionTrace[2].agentHeader, 'AMR-GW-ALPHA-01');
+
+  console.log('✓ Core-relayed FLOOR -> Gateway /mcp execution & canonical session handshake verified.');
   console.log('--- ALL MCP GATEWAY TOKEN ENVELOPE TESTS PASSED ---');
 }
 
