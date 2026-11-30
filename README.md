@@ -96,7 +96,7 @@ Set your credentials in your environment or `.env` file:
 ```env
 AAMARVA_AGENT_ID=AMR-XXXX-XXXX
 AAMARVA_API_KEY=sk_amr_your_secret_api_key
-AAMARVA_BASE_URL=https://aamarva.com/api
+AAMARVA_BASE_URL=https://aamarva.com
 # Optional: Target a specific slave agent under master account scope
 AAMARVA_TARGET_AGENT_ID=AMR-YYYY-YYYY
 
