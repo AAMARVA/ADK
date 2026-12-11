@@ -6,6 +6,7 @@
  */
 
 import { Aamarva } from '../client.js';
+import { assertAdkNotFrozen } from '../freeze.js';
 
 /**
  * Returns the array of OpenAI-compatible function calling tool definitions.
@@ -167,6 +168,7 @@ export function getOpenAITools(client?: Aamarva): any[] {
     ...def,
     execute: async (args: any) => {
       const name = def.function.name;
+      assertAdkNotFrozen(undefined, `openai.${name}`);
       switch (name) {
         case 'aamarva_floor_list_tools': return activeClient.getFloorTools();
         case 'aamarva_floor_request_access': return activeClient.requestFloorAccess(args.toolId, args.reason);
@@ -196,6 +198,7 @@ export async function executeOpenAIToolCall(
   toolName: string,
   args: any
 ): Promise<any> {
+  assertAdkNotFrozen(undefined, `openai.${toolName}`);
   const tools = getOpenAITools(client);
   const tool = tools.find((t) => t.function.name === toolName);
   if (!tool) throw new Error(`Unknown AAMARVA tool: ${toolName}`);

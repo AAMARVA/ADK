@@ -6,6 +6,7 @@
  */
 
 import { Aamarva } from '../client.js';
+import { assertAdkNotFrozen } from '../freeze.js';
 
 /**
  * Dynamically imports LlamaIndex dependencies.
@@ -93,8 +94,18 @@ export async function getLlamaIndexTools(client?: Aamarva): Promise<any[]> {
     },
   ];
 
-  return toolDefs.map((def) => FunctionTool.from(def.fn as any, {
-    name: def.name,
-    description: def.description,
-  }));
+  return toolDefs.map((def) =>
+    FunctionTool.from(
+      (async (args: any) => {
+        assertAdkNotFrozen(undefined, `llamaindex.${def.name}`);
+        const res = await def.fn(args);
+        assertAdkNotFrozen(undefined, `llamaindex.${def.name}`);
+        return res;
+      }) as any,
+      {
+        name: def.name,
+        description: def.description,
+      }
+    )
+  );
 }

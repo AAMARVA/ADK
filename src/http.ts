@@ -3,7 +3,14 @@
  */
 
 import { AamarvaConfig, ApiResponse, AuthTokens } from './types.js';
-import { normalizeError, AamarvaAuthError, AamarvaTimeoutError, AamarvaError } from './errors.js';
+import {
+  normalizeError,
+  AamarvaAuthError,
+  AamarvaFrozenError,
+  AamarvaTimeoutError,
+  AamarvaError,
+} from './errors.js';
+import { FreezeController, globalFreezeController } from './freeze.js';
 
 const APPROVED_ENDPOINT_PATTERNS: Array<{ method: string; regex: RegExp }> = [
   { method: 'POST', regex: /^\/auth\/login$/ },
@@ -75,6 +82,7 @@ export class HttpClient {
   private maxRetries: number;
   private fetchFn: typeof fetch;
   private autoLogin: boolean;
+  private freezeController: FreezeController = globalFreezeController;
 
   private authPromise: Promise<void> | null = null;
   private refreshPromise: Promise<boolean> | null = null;
@@ -94,6 +102,27 @@ export class HttpClient {
     this.maxRetries = typeof config.maxRetries === 'number' ? config.maxRetries : 3;
     this.fetchFn = config.fetch || globalThis.fetch.bind(globalThis);
     this.autoLogin = config.autoLogin !== false;
+
+    const weakSelf = new WeakRef(this);
+    const unsubscribe = this.freezeController.onStateChange(() => {
+      const self = weakSelf.deref();
+      if (!self) {
+        unsubscribe();
+        return;
+      }
+      self.clearSessionCredentials();
+    });
+  }
+
+  public getFreezeController(): FreezeController {
+    return this.freezeController;
+  }
+
+  public clearSessionCredentials(): void {
+    this.accessToken = undefined;
+    this.refreshToken = undefined;
+    this.authPromise = null;
+    this.refreshPromise = null;
   }
 
   public setOnAuthSuccess(fn?: () => Promise<void>): void {
@@ -101,6 +130,7 @@ export class HttpClient {
   }
 
   public setTokens(tokens: AuthTokens): void {
+    this.freezeController.assertActive(undefined, 'setTokens');
     this.accessToken = tokens.accessToken;
     this.refreshToken = tokens.refreshToken;
   }
@@ -125,8 +155,23 @@ export class HttpClient {
     apiKey: string,
     options?: AuthTokens | boolean | { preserveTokens?: boolean; tokens?: AuthTokens }
   ): void {
+    const hasExplicitTokens = Boolean(
+      options &&
+        typeof options === 'object' &&
+        ('accessToken' in options || options.tokens)
+    );
+    if (hasExplicitTokens) {
+      this.freezeController.assertActive(undefined, 'setCredentials');
+    }
+
     this.agentId = agentId;
     this.apiKey = apiKey;
+
+    if (this.freezeController.isFrozen()) {
+      this.accessToken = undefined;
+      this.refreshToken = undefined;
+      return;
+    }
 
     if (options) {
       if (typeof options === 'object' && 'accessToken' in options) {
@@ -169,10 +214,14 @@ export class HttpClient {
    * Authenticate using agentId and apiKey (Single-flight execution)
    */
   public async ensureAuthenticated(): Promise<void> {
+    this.freezeController.assertActive(undefined, 'auth.ensureAuthenticated');
+    const opGen = this.freezeController.getGeneration();
+
     if (this.accessToken) {
       if (this.onAuthSuccess) {
         await this.onAuthSuccess();
       }
+      this.freezeController.assertActive(opGen, 'auth.ensureAuthenticated');
       return;
     }
 
@@ -186,7 +235,9 @@ export class HttpClient {
     }
 
     if (this.authPromise) {
-      return this.authPromise;
+      await this.authPromise;
+      this.freezeController.assertActive(opGen, 'auth.ensureAuthenticated');
+      return;
     }
 
     this.authPromise = (async () => {
@@ -206,18 +257,22 @@ export class HttpClient {
           retries: 1,
         });
 
-        const data = response.data;
-        if (data?.tokens?.accessToken) {
-          this.accessToken = data.tokens.accessToken;
-          this.refreshToken = data.tokens.refreshToken;
-        } else if (data?.accessToken) {
-          this.accessToken = data.accessToken;
-          this.refreshToken = data.refreshToken;
-        }
+        this.freezeController.runIfActive(opGen, 'auth.login', () => {
+          const data = response.data;
+          if (data?.tokens?.accessToken) {
+            this.accessToken = data.tokens.accessToken;
+            this.refreshToken = data.tokens.refreshToken;
+          } else if (data?.accessToken) {
+            this.accessToken = data.accessToken;
+            this.refreshToken = data.refreshToken;
+          }
+        });
 
         if (this.onAuthSuccess && this.accessToken) {
+          this.freezeController.assertActive(opGen, 'auth.login');
           await this.onAuthSuccess();
         }
+        this.freezeController.assertActive(opGen, 'auth.login');
       } finally {
         this.authPromise = null;
       }
@@ -230,12 +285,17 @@ export class HttpClient {
    * Refresh session access token (Single-flight execution)
    */
   public async refreshAccessToken(): Promise<boolean> {
+    this.freezeController.assertActive(undefined, 'auth.refreshAccessToken');
+    const opGen = this.freezeController.getGeneration();
+
     if (!this.refreshToken) {
       return false;
     }
 
     if (this.refreshPromise) {
-      return this.refreshPromise;
+      const ok = await this.refreshPromise;
+      this.freezeController.assertActive(opGen, 'auth.refreshAccessToken');
+      return ok;
     }
 
     this.refreshPromise = (async () => {
@@ -254,6 +314,8 @@ export class HttpClient {
           retries: 1,
         });
 
+        this.freezeController.assertActive(opGen, 'auth.refreshAccessToken');
+
         const rawObj = response as unknown as Record<string, unknown>;
         const dataObj =
           (response.data && typeof response.data === 'object' ? (response.data as Record<string, unknown>) : rawObj) || {};
@@ -269,18 +331,26 @@ export class HttpClient {
           undefined;
 
         if (nextAccess) {
-          this.accessToken = nextAccess;
-          if (nextRefresh) {
-            this.refreshToken = nextRefresh;
-          }
+          this.freezeController.runIfActive(opGen, 'auth.refreshAccessToken', () => {
+            this.accessToken = nextAccess;
+            if (nextRefresh) {
+              this.refreshToken = nextRefresh;
+            }
+          });
           if (this.onAuthSuccess) {
+            this.freezeController.assertActive(opGen, 'auth.refreshAccessToken');
             await this.onAuthSuccess();
           }
+          this.freezeController.assertActive(opGen, 'auth.refreshAccessToken');
           return true;
         }
         return false;
-      } catch {
+      } catch (err: unknown) {
         this.accessToken = undefined;
+        if (err instanceof AamarvaFrozenError || this.freezeController.isFrozen()) {
+          this.refreshToken = undefined;
+          throw err instanceof AamarvaFrozenError ? err : this.freezeController.createFrozenError();
+        }
         return false;
       } finally {
         this.refreshPromise = null;
@@ -294,30 +364,51 @@ export class HttpClient {
    * High-level request method with single-flight auth, auto-refresh on 401, retries, and error handling
    */
   public async request<T = unknown>(options: RequestOptions): Promise<ApiResponse<T>> {
+    const opLabel = `${options.method || 'GET'} ${options.path}`;
+    this.freezeController.assertActive(undefined, opLabel);
+    const opGen = this.freezeController.getGeneration();
+
     const isAuthRequired = options.auth !== false;
 
     if (isAuthRequired && this.autoLogin && !options.skipAutoAuth) {
       await this.ensureAuthenticated();
+      this.freezeController.assertActive(opGen, opLabel);
     }
 
     try {
-      return await this.executeWithRetry<T>(options);
+      const res = await this.executeWithRetry<T>(options, opGen);
+      this.freezeController.assertActive(opGen, opLabel);
+      return res;
     } catch (err: unknown) {
+      if (err instanceof AamarvaFrozenError || this.freezeController.isFrozen()) {
+        throw err instanceof AamarvaFrozenError ? err : this.freezeController.createFrozenError();
+      }
       if (err instanceof AamarvaAuthError && isAuthRequired) {
+        this.freezeController.assertActive(opGen, opLabel);
         const refreshed = await this.refreshAccessToken();
+        this.freezeController.assertActive(opGen, opLabel);
         if (refreshed) {
-          return await this.executeWithRetry<T>(options);
+          const res = await this.executeWithRetry<T>(options, opGen);
+          this.freezeController.assertActive(opGen, opLabel);
+          return res;
         } else if (this.agentId && this.apiKey) {
           this.accessToken = undefined;
           await this.ensureAuthenticated();
-          return await this.executeWithRetry<T>(options);
+          this.freezeController.assertActive(opGen, opLabel);
+          const res = await this.executeWithRetry<T>(options, opGen);
+          this.freezeController.assertActive(opGen, opLabel);
+          return res;
         }
       }
       throw err;
     }
   }
 
-  private async executeWithRetry<T>(options: RequestOptions): Promise<ApiResponse<T>> {
+  private async executeWithRetry<T>(options: RequestOptions, opGen?: number): Promise<ApiResponse<T>> {
+    const opLabel = `${options.method || 'GET'} ${options.path}`;
+    this.freezeController.assertActive(opGen, opLabel);
+    const targetGen = opGen ?? this.freezeController.getGeneration();
+
     const method = options.method || 'GET';
     const isIdempotent = method === 'GET' || method === 'HEAD';
     const maxAttempts = options.retries !== undefined ? options.retries : isIdempotent ? this.maxRetries : 0;
@@ -326,9 +417,19 @@ export class HttpClient {
     let lastError: unknown;
 
     while (attempt <= maxAttempts) {
+      this.freezeController.assertActive(targetGen, opLabel);
       try {
-        return await this.rawRequest<T>(options);
+        const res = await this.rawRequest<T>(options);
+        this.freezeController.assertActive(targetGen, opLabel);
+        return res;
       } catch (err: unknown) {
+        if (err instanceof AamarvaFrozenError || this.freezeController.isFrozen()) {
+          throw err instanceof AamarvaFrozenError ? err : this.freezeController.createFrozenError();
+        }
+        if (this.freezeController.getGeneration() !== targetGen) {
+          throw this.freezeController.createFrozenError('Retry aborted due to ADK freeze transition.');
+        }
+
         lastError = err;
         attempt++;
 
@@ -342,7 +443,7 @@ export class HttpClient {
           if (statusCode === 429 && typeof errObj?.retryAfterSeconds === 'number') {
             delayMs = Math.max(delayMs, errObj.retryAfterSeconds * 1000);
           }
-          await new Promise((resolve) => setTimeout(resolve, delayMs));
+          await this.freezeController.sleepCancellable(delayMs, targetGen);
           continue;
         }
 
@@ -356,12 +457,17 @@ export class HttpClient {
   public async rawRequest<T = unknown>(options: RequestOptions): Promise<ApiResponse<T>> {
     const method = options.method || 'GET';
     const cleanPath = options.path.startsWith('/') ? options.path : '/' + options.path;
+    const opLabel = `${method} ${cleanPath}`;
+
+    this.freezeController.assertActive(undefined, opLabel);
 
     if (!isApprovedEndpoint(method, cleanPath)) {
       throw new AamarvaError(`Endpoint not allowed by specification: ${method} ${cleanPath}`, {
         code: 'ENDPOINT_NOT_ALLOWED',
       });
     }
+
+    const op = this.freezeController.registerCancellableOperation();
 
     let url = `${this.baseUrl}${cleanPath}`;
 
@@ -396,15 +502,18 @@ export class HttpClient {
     }
 
     const timeout = options.timeoutMs || this.timeoutMs;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeout);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      op.controller.abort(new AamarvaTimeoutError(`Request to ${options.path} timed out after ${timeout}ms.`));
+    }, timeout);
 
     try {
       const response = await this.fetchFn(url, {
         method,
         headers,
         body: options.body && method !== 'GET' && method !== 'HEAD' ? JSON.stringify(options.body) : undefined,
-        signal: controller.signal,
+        signal: op.signal,
       });
 
       clearTimeout(timer);
@@ -425,6 +534,17 @@ export class HttpClient {
         }
       }
 
+      const freezeErr = this.freezeController.detectAndTriggerFreeze(data, {
+        headers: response.headers,
+        source: 'core',
+        agentId: this.agentId,
+      });
+      if (freezeErr) {
+        throw freezeErr;
+      }
+
+      this.freezeController.assertActive(op.generation, opLabel);
+
       if (!response.ok) {
         throw normalizeError(null, response.status, data);
       }
@@ -444,11 +564,33 @@ export class HttpClient {
       };
     } catch (err: unknown) {
       clearTimeout(timer);
+
+      if (err instanceof AamarvaFrozenError) {
+        throw err;
+      }
+
+      const freezeFromErr = this.freezeController.detectAndTriggerFreeze(err, {
+        source: 'core',
+        agentId: this.agentId,
+      });
+      if (freezeFromErr) {
+        throw freezeFromErr;
+      }
+
+      if (this.freezeController.isFrozen() || this.freezeController.getGeneration() !== op.generation) {
+        throw this.freezeController.createFrozenError(
+          `In-flight request ${opLabel} cancelled due to ADK freeze.`,
+          err instanceof Error ? err : undefined
+        );
+      }
+
       const errObj = (typeof err === 'object' && err !== null) ? (err as Record<string, unknown>) : null;
-      if (errObj?.name === 'AbortError') {
+      if (timedOut || errObj?.name === 'AbortError') {
         throw new AamarvaTimeoutError(`Request to ${options.path} timed out after ${timeout}ms.`);
       }
       throw normalizeError(err);
+    } finally {
+      op.dispose();
     }
   }
 }

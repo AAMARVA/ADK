@@ -6,6 +6,7 @@
  */
 
 import { Aamarva } from '../client.js';
+import { assertAdkNotFrozen } from '../freeze.js';
 
 /**
  * Dynamically imports LangChain dependencies to keep them optional.
@@ -134,7 +135,9 @@ export async function getLangChainTools(client?: Aamarva): Promise<any[]> {
       description = t.description;
       schema = t.schema;
       async _call(arg: any) {
+        assertAdkNotFrozen(undefined, `langchain.${t.name}`);
         const res = await t.func(arg);
+        assertAdkNotFrozen(undefined, `langchain.${t.name}`);
         return typeof res === 'string' ? res : JSON.stringify(res);
       }
     }

@@ -206,8 +206,10 @@ class AamarvaMcpServer:
             name: str, arguments: dict | None
         ) -> list[types.TextContent | types.ImageContent | types.EmbeddedResource]:
             """Handle tool execution requests with fail-closed security."""
+            from ..freeze import assert_adk_not_frozen
             args = arguments or {}
             try:
+                assert_adk_not_frozen(operation_name=f"mcp:{name}")
                 if name == "aamarva_floor_list_tools":
                     res = self.client.get_floor_tools()
                 elif name == "aamarva_floor_request_access":

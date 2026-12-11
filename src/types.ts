@@ -90,6 +90,144 @@ export interface AuthResult {
   };
 }
 
+export type AdkFreezeState = 'ACTIVE' | 'FROZEN';
+
+export type FreezeMode =
+  | 'duration'
+  | 'until_i_message'
+  | 'until_messages_received'
+  | 'manual'
+  | string;
+
+export type FreezeSource = 'core' | 'gateway' | 'protocol' | 'security' | 'persistence';
+
+export interface FreezePolicy {
+  active?: boolean;
+  mode?: FreezeMode;
+  frozenAt?: string;
+  durationSeconds?: number;
+  expiresAt?: string;
+  remainingSeconds?: number;
+  operatorReason?: string;
+  reason?: string;
+  operatorMessageScope?: string;
+  targetMessageCount?: number;
+  receivedMessageCount?: number;
+  remainingMessages?: number;
+  [key: string]: unknown;
+}
+
+export interface FreezeProgress {
+  remainingSeconds?: number;
+  expiresAt?: string;
+  durationSeconds?: number;
+  receivedMessageCount?: number;
+  targetMessageCount?: number;
+  remainingMessages?: number;
+  [key: string]: unknown;
+}
+
+export interface FreezeSignalInfo {
+  frozen: true;
+  source: FreezeSource;
+  code: string;
+  reasonCode?: string;
+  reason: string;
+  unfreezeCondition?: string;
+  requiredAction?: string;
+  agentId?: string;
+  freezeId?: string;
+  policy?: FreezePolicy;
+  progress?: FreezeProgress;
+}
+
+export interface FreezeStatusSnapshot {
+  state: AdkFreezeState;
+  frozen: boolean;
+  generation: number;
+  freezeId: string | null;
+  source: FreezeSource | null;
+  code: string | null;
+  reasonCode: string | null;
+  reason: string | null;
+  mode: FreezeMode | null;
+  unfreezeCondition: string | null;
+  requiredAction: string | null;
+  agentId: string | null;
+  frozenAgentId: string | null;
+  frozenAt: string | null;
+  lastUnfrozenAt: string | null;
+  lastUnfrozenFreezeId: string | null;
+  policy: FreezePolicy | null;
+  progress: FreezeProgress | null;
+  persistenceHealthy: boolean;
+}
+
+export interface FreezeWebhookPayload {
+  eventId: string;
+  eventType: string;
+  agentId: string;
+  freezeId: string;
+  generation: number;
+  timestamp: string;
+  issuer?: string;
+  source?: string;
+  keyId?: string;
+  reason?: string;
+  signature?: string;
+}
+
+export interface FreezeWebhookVerifierConfig {
+  /** Trusted control-plane ECDSA P-256 public key (PEM or ECJWK) */
+  controlPlanePublicKey?: string | ECJWK;
+  /** Map of keyId / issuer -> trusted control-plane ECDSA P-256 public keys */
+  controlPlanePublicKeys?: Record<string, string | ECJWK>;
+  /** Optional shared HMAC-SHA256 webhook secret for control-plane webhook authentication */
+  webhookSecret?: string;
+  /** Allowlisted control-plane issuer/sender identifiers */
+  authorizedIssuers?: string[];
+  /** Bound agent identity for this ADK instance */
+  agentId?: string;
+  /** Maximum accepted webhook age in milliseconds (default: 300000 = 5 minutes) */
+  maxWebhookAgeMs?: number;
+  /** Allowed future clock skew in milliseconds (default: 60000 = 1 minute) */
+  maxClockSkewMs?: number;
+}
+
+export interface FreezeWebhookProcessResult {
+  accepted: boolean;
+  unfrozen: boolean;
+  state: AdkFreezeState;
+  eventId: string;
+  eventType: string;
+  agentId: string;
+  freezeId: string;
+  generation: number;
+  resumedAt?: string;
+}
+
+export interface FreezeSecurityLogEntry {
+  timestamp: string;
+  event:
+    | 'FREEZE_DETECTED'
+    | 'FREEZE_ACTIVATED'
+    | 'FREEZE_SIGNAL_WHILE_FROZEN'
+    | 'OPERATIONS_CANCELLED'
+    | 'OPERATION_REJECTED'
+    | 'WEBHOOK_REJECTED'
+    | 'WEBHOOK_ACCEPTED'
+    | 'RESUME_ACTIVATED'
+    | 'PERSISTENCE_RESTORED'
+    | 'PERSISTENCE_ERROR';
+  state: AdkFreezeState;
+  freezeId: string | null;
+  generation: number;
+  code?: string;
+  reasonCode?: string;
+  reason?: string;
+  details?: Record<string, unknown>;
+}
+
 export interface AamarvaConfig {
   /** Base API URL (defaults to https://aamarva.com/api) */
   baseUrl?: string;
@@ -113,6 +251,8 @@ export interface AamarvaConfig {
   fetch?: typeof fetch;
   /** Auto-authenticate on first protected request if agentId & apiKey are provided (default: true) */
   autoLogin?: boolean;
+  /** Authenticated control-plane webhook verification configuration */
+  freezeWebhook?: FreezeWebhookVerifierConfig;
 }
 
 export interface SendMessageOptions {

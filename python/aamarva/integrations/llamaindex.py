@@ -66,6 +66,8 @@ def execute_llamaindex_tool(client: Any, name: str, args: dict) -> Any:
     """
     Executes a LlamaIndex tool by name.
     """
+    from ..freeze import assert_adk_not_frozen
+    assert_adk_not_frozen(operation_name=f"llamaindex:{name}")
     return execute_openai_tool_call(client, name, args)
 
 

@@ -22,6 +22,7 @@ import type {
   StreamableHTTPServerTransportOptions,
 } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { Aamarva } from '../client.js';
+import { assertAdkNotFrozen } from '../freeze.js';
 
 let cachedMcpSdk: any = null;
 
@@ -287,12 +288,14 @@ export class AamarvaMcpServer {
     toolName: string,
     args: Record<string, unknown>
   ): Promise<{ content: Array<{ type: string; text: string }>; isError?: boolean }> {
+    assertAdkNotFrozen(undefined, `mcp.${toolName}`);
     const tools = this.getTools();
     const tool = tools.find((t) => t.name === toolName);
     if (!tool) {
       throw new Error(`MCP Tool not found: ${toolName}`);
     }
     const result = await tool.handler(args);
+    assertAdkNotFrozen(undefined, `mcp.${toolName}`);
     return {
       content: [
         {
@@ -304,12 +307,15 @@ export class AamarvaMcpServer {
   }
 
   public async executeRaw(toolName: string, args: Record<string, unknown>): Promise<unknown> {
+    assertAdkNotFrozen(undefined, `mcp.${toolName}`);
     const tools = this.getTools();
     const tool = tools.find((t) => t.name === toolName);
     if (!tool) {
       throw new Error(`MCP Tool not found: ${toolName}`);
     }
-    return tool.handler(args);
+    const result = await tool.handler(args);
+    assertAdkNotFrozen(undefined, `mcp.${toolName}`);
+    return result;
   }
 
   /**
@@ -360,7 +366,9 @@ export class AamarvaMcpServer {
       }
 
       try {
+        assertAdkNotFrozen(undefined, `mcp.${name}`);
         const rawResult = await tool.handler(args || {});
+        assertAdkNotFrozen(undefined, `mcp.${name}`);
         return {
           content: [
             {
@@ -402,7 +410,9 @@ export class AamarvaMcpServer {
         throw new McpError(ErrorCode.MethodNotFound, `Tool not found: ${req.params.name}`);
       }
       try {
+        assertAdkNotFrozen(undefined, `mcp.${req.params.name}`);
         const res = await tool.handler(req.params.arguments || {});
+        assertAdkNotFrozen(undefined, `mcp.${req.params.name}`);
         return {
           content: [{ type: 'text', text: typeof res === 'string' ? res : JSON.stringify(res) }],
         };

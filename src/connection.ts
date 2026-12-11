@@ -5,7 +5,8 @@
 import { HttpClient } from './http.js';
 import { Connection, Message, SendMessageOptions, GetMessagesOptions } from './types.js';
 import { normalizeMessage } from './normalize.js';
-import { AamarvaValidationError, AamarvaError } from './errors.js';
+import { AamarvaValidationError, AamarvaError, AamarvaFrozenError } from './errors.js';
+import { globalFreezeController } from './freeze.js';
 import {
   getLocalIdentityKeyPair,
   exportPublicKeyJWK,
@@ -159,6 +160,9 @@ export class AamarvaConnection {
    * @param options Message string or object with message/content property
    */
   public async send(options: string | SendMessageOptions): Promise<Message> {
+    globalFreezeController.assertActive(undefined, 'connection.send');
+    const opGen = globalFreezeController.getGeneration();
+
     const content = (typeof options === 'string' ? options : options.message || options.content || '').trim();
     if (!content) {
       throw new AamarvaValidationError('Message content cannot be empty.', {
@@ -188,11 +192,14 @@ export class AamarvaConnection {
         auth: true,
       });
     } catch (err: any) {
+      if (err instanceof AamarvaFrozenError) throw err;
       throw new AamarvaError(`E2EE key registration failed: ${err.message}`, {
         code: 'E2EE_KEY_REGISTRATION_FAILED',
         cause: err,
       });
     }
+
+    globalFreezeController.assertActive(opGen, 'connection.send');
 
     // 2. Fetch and verify peer public key
     const expectedPeerAgentId = (typeof options === 'object' && options.peerAgentId) || this.agentId;
@@ -200,12 +207,15 @@ export class AamarvaConnection {
     try {
       peerInfo = await this.fetchVerifiedPeerKey(expectedPeerAgentId);
     } catch (err: any) {
+      if (err instanceof AamarvaFrozenError) throw err;
       if (err instanceof AamarvaError) throw err;
       throw new AamarvaError(`Failed to fetch peer public key: ${err.message}`, {
         code: 'PEER_KEY_VERIFICATION_FAILED',
         cause: err,
       });
     }
+
+    globalFreezeController.assertActive(opGen, 'connection.send');
 
     const envelope = encryptMessageWithKeys(
       content,
@@ -279,16 +289,22 @@ export class AamarvaConnection {
   public async getMessages(
     options: { page?: number; limit?: number } & GetMessagesOptions = {}
   ): Promise<Message[]> {
+    globalFreezeController.assertActive(undefined, 'connection.getMessages');
+    const opGen = globalFreezeController.getGeneration();
+
     let peerInfo;
     try {
       peerInfo = await this.fetchVerifiedPeerKey(options.peerAgentId || this.agentId);
     } catch (err: any) {
+      if (err instanceof AamarvaFrozenError) throw err;
       if (err instanceof AamarvaError) throw err;
       throw new AamarvaError(`Failed to fetch peer public key for decryption: ${err.message}`, {
         code: 'PEER_KEY_VERIFICATION_FAILED',
         cause: err,
       });
     }
+
+    globalFreezeController.assertActive(opGen, 'connection.getMessages');
 
     const query: Record<string, string | number | undefined> = {
       page: options.page || 1,
@@ -407,6 +423,7 @@ export class AamarvaConnection {
   public async getEncryptedMessages(
     options: { page?: number; limit?: number } & GetMessagesOptions = {}
   ): Promise<EncryptedEnvelope[]> {
+    globalFreezeController.assertActive(undefined, 'connection.getEncryptedMessages');
     const query: Record<string, string | number | undefined> = {
       page: options.page || 1,
       limit: options.limit || 50,

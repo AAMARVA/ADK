@@ -31,8 +31,10 @@ def execute_langgraph_action(client: Any, action: dict) -> dict:
     """
     Executes an action against the AAMARVA client and returns LangGraph-formatted output.
     """
+    from ..freeze import assert_adk_not_frozen
     from .openai import execute_openai_tool_call
     tool_name = action.get("tool", "")
+    assert_adk_not_frozen(operation_name=f"langgraph:{tool_name}")
     tool_input = action.get("toolInput", {})
     if isinstance(tool_input, str):
         import json

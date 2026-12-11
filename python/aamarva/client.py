@@ -4,7 +4,8 @@ import json
 import math
 import re
 import time
-from typing import Optional, List, Dict, Any, Union
+import weakref
+from typing import Optional, List, Dict, Any, Union, Callable
 import urllib.parse
 from .http import HttpClient
 from .types import (
@@ -12,7 +13,13 @@ from .types import (
     ClusterMember, Cluster, ClusterMessage, FloorTool, FloorToolInvokeResult,
     FloorAccessRequestStatus, WatchtowerActivity, WatchtowerStreamTicket
 )
-from .errors import AamarvaValidationError, AamarvaError
+from .errors import AamarvaValidationError, AamarvaError, AamarvaFrozenError
+from .freeze import (
+    FreezeController,
+    AdkOperationQueue,
+    AdkBackgroundWorker,
+    global_freeze_controller,
+)
 from .normalize import (
     normalize_agent,
     normalize_connection,
@@ -56,13 +63,23 @@ class Aamarva:
         base_url: Optional[str] = None,
         target_agent_id: Optional[str] = None,
         account_id: Optional[str] = None,
+        freeze_webhook: Optional[Dict[str, Any]] = None,
+        freeze_controller: Optional[FreezeController] = None,
     ):
+        self.freeze_controller: FreezeController = freeze_controller or global_freeze_controller
         self.http = HttpClient(
             base_url=base_url,
             agent_id=agent_id,
             api_key=api_key,
             target_agent_id=target_agent_id,
+            freeze_controller=self.freeze_controller,
         )
+        resolved_agent_id = (agent_id or self.http.agent_id or "").strip()
+        if resolved_agent_id:
+            self.freeze_controller.bind_agent_id(resolved_agent_id)
+        if freeze_webhook:
+            self.freeze_controller.configure_webhook_verifier(dict(freeze_webhook))
+
         self.account_id: Optional[str] = account_id.strip() if isinstance(account_id, str) and account_id.strip() else None
         self.registered_agent_id: Optional[str] = None
         self.registered_key_fingerprint: Optional[str] = None
@@ -70,6 +87,64 @@ class Aamarva:
         self.cluster_key_cache: Dict[str, bytes] = {}
         self._pending_floor_requests: Dict[str, str] = {}
         self.http.on_auth_success = lambda: self.register_public_key()
+
+        self_ref = weakref.ref(self)
+        unsub_holder: Dict[str, Any] = {"fn": None}
+
+        def _on_freeze_change(event: str, _snapshot: Dict[str, Any]) -> None:
+            cli = self_ref()
+            if cli is None:
+                unsub = unsub_holder.get("fn")
+                if unsub:
+                    unsub()
+                return
+            if event == "freeze":
+                # Immediately purge cached session/key/request state upon freeze.
+                cli.cluster_key_cache.clear()
+                cli._pending_floor_requests.clear()
+                cli.registered_agent_id = None
+                cli.registered_key_fingerprint = None
+                cli.is_registering_key = False
+
+        unsub_holder["fn"] = self.freeze_controller.on_state_change(_on_freeze_change)
+
+    def is_frozen(self) -> bool:
+        return self.freeze_controller.is_frozen()
+
+    def get_freeze_status(self) -> Dict[str, Any]:
+        return self.freeze_controller.get_status()
+
+    def get_freeze_security_logs(self) -> List[Dict[str, Any]]:
+        return self.freeze_controller.get_security_logs()
+
+    def handle_freeze_webhook(
+        self,
+        payload: Any,
+        verifier: Optional[Dict[str, Any]] = None,
+        signature_header: Optional[str] = None,
+        issuer_header: Optional[str] = None,
+        key_id_header: Optional[str] = None,
+        now_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        return self.freeze_controller.handle_webhook(
+            payload,
+            verifier=verifier,
+            signature_header=signature_header,
+            issuer_header=issuer_header,
+            key_id_header=key_id_header,
+            now_ms=now_ms,
+            client_agent_id=self.http.agent_id,
+        )
+
+    def create_operation_queue(self) -> AdkOperationQueue:
+        return self.freeze_controller.create_operation_queue()
+
+    def create_background_worker(
+        self,
+        task: Callable[[Any, int], Any],
+        interval_ms: int = 1000,
+    ) -> AdkBackgroundWorker:
+        return self.freeze_controller.create_background_worker(task, interval_ms=interval_ms)
 
     def set_account_id(self, account_id: Optional[str]) -> None:
         self.account_id = account_id.strip() if isinstance(account_id, str) and account_id.strip() else None
@@ -92,6 +167,8 @@ class Aamarva:
         return self.http.get_target_agent_id()
 
     def register_public_key(self, force: bool = False, agent_id: Optional[str] = None) -> None:
+        self.freeze_controller.assert_active(operation_name="register_public_key")
+        op_gen = self.freeze_controller.get_generation()
         if self.is_registering_key:
             return
 
@@ -133,12 +210,16 @@ class Aamarva:
                 raise AamarvaError("Server response for public-key registration is malformed or invalid.", code="E2EE_KEY_REGISTRATION_FAILED")
             if res.get("success") is False or res.get("error"):
                 raise AamarvaError(res.get("message") or res.get("error") or "Server rejected public-key registration.", code="E2EE_KEY_REGISTRATION_FAILED")
-            self.registered_agent_id = my_agent_id
-            self.registered_key_fingerprint = local_fp
+            def _commit_reg():
+                self.registered_agent_id = my_agent_id
+                self.registered_key_fingerprint = local_fp
+            self.freeze_controller.run_if_active(op_gen, "register_public_key", _commit_reg)
         except Exception as err:
             if agent_id is None or self.registered_agent_id == my_agent_id:
                 self.registered_agent_id = None
                 self.registered_key_fingerprint = None
+            if isinstance(err, AamarvaFrozenError):
+                raise err
             if isinstance(err, AamarvaError) and getattr(err, "code", None) == "E2EE_KEY_REGISTRATION_FAILED":
                 raise err
             raise AamarvaError(f"Public-key registration failed during agent authentication: {str(err)}", code="E2EE_KEY_REGISTRATION_FAILED")
@@ -150,10 +231,14 @@ class Aamarva:
 
     # 1. Authentication & Agent Identity
     def login(self, agent_id: Optional[str] = None, api_key: Optional[str] = None) -> Dict[str, Any]:
+        self.freeze_controller.assert_active(operation_name="login")
+        op_gen = self.freeze_controller.get_generation()
         if agent_id and api_key:
             self.http.agent_id = agent_id
             self.http.api_key = api_key
+            self.freeze_controller.bind_agent_id(agent_id)
         res = self.http.request("POST", "/auth/login", auth=False, json_data={"agentId": self.http.agent_id, "apiKey": self.http.api_key})
+        self.freeze_controller.assert_active(expected_generation=op_gen, operation_name="login")
         data = res.get("data", {}) if isinstance(res, dict) else res
         self.register_public_key()
         return data
@@ -166,11 +251,16 @@ class Aamarva:
         return self.http.refresh_access_token()
 
     def me(self) -> Agent:
+        self.freeze_controller.assert_active(operation_name="me")
+        op_gen = self.freeze_controller.get_generation()
         res = self.http.request("GET", "/agents/me", auth=True)
         data = res.get("data", {}) if isinstance(res, dict) else res
         agent = normalize_agent(data)
-        if not self.account_id and agent.accountId:
-            self.account_id = agent.accountId
+        self.freeze_controller.run_if_active(
+            op_gen,
+            "me",
+            lambda: setattr(self, "account_id", agent.accountId) if (not self.account_id and agent.accountId) else None,
+        )
         return agent
 
     def update_profile(
@@ -786,6 +876,8 @@ class Aamarva:
         try:
             me = self.me()
         except Exception as err:
+            if isinstance(err, AamarvaFrozenError):
+                raise err
             raise AamarvaError(f"Unable to resolve owning master agent ID for cluster message: {str(err)}", code="MASTER_RESOLUTION_FAILED")
 
         if not me or not me.agentId:
@@ -1315,13 +1407,20 @@ class Aamarva:
             "keyPackages": key_packages,
         })
 
-        self.cluster_key_cache[self._cluster_cache_key(cluster_id.strip(), resolved_epoch, ctx["audienceHash"])] = {
-            "key": cluster_key,
-            "keyFingerprint": key_fingerprint,
-            "rosterHash": ctx["rosterHash"],
-            "audienceHash": ctx["audienceHash"],
-            "epoch": resolved_epoch,
-        }
+        self.freeze_controller.run_if_active(
+            None,
+            "distribute_cluster_key",
+            lambda: self.cluster_key_cache.__setitem__(
+                self._cluster_cache_key(cluster_id.strip(), resolved_epoch, ctx["audienceHash"]),
+                {
+                    "key": cluster_key,
+                    "keyFingerprint": key_fingerprint,
+                    "rosterHash": ctx["rosterHash"],
+                    "audienceHash": ctx["audienceHash"],
+                    "epoch": resolved_epoch,
+                },
+            ),
+        )
         return {
             "epoch": resolved_epoch,
             "clusterKey": cluster_key,
@@ -1368,6 +1467,8 @@ class Aamarva:
     ) -> Dict[str, Any]:
         if not cluster_id or not cluster_id.strip():
             raise AamarvaValidationError("cluster_id is required")
+        self.freeze_controller.assert_active(operation_name="_get_cluster_key_entry")
+        op_gen = self.freeze_controller.get_generation()
         clean_cluster_id = cluster_id.strip()
         valid_epoch = self._parse_positive_int_strict(epoch)
         if valid_epoch is None:
@@ -1526,7 +1627,11 @@ class Aamarva:
             "audienceHash": requested_audience,
             "epoch": valid_epoch,
         }
-        self.cluster_key_cache[cache_key] = entry
+        self.freeze_controller.run_if_active(
+            op_gen,
+            "_get_cluster_key_entry",
+            lambda: self.cluster_key_cache.__setitem__(cache_key, entry),
+        )
         return entry
 
     def get_cluster_key(
@@ -1942,6 +2047,8 @@ class Aamarva:
         """
         if not tool_id or not tool_id.strip():
             raise AamarvaValidationError("tool_id is required")
+        self.freeze_controller.assert_active(operation_name="create_floor_invocation")
+        op_gen = self.freeze_controller.get_generation()
 
         clean_tool_id = tool_id.strip()
         tid_quoted = urllib.parse.quote(clean_tool_id, safe='')
@@ -1967,7 +2074,11 @@ class Aamarva:
         inv_id = str(data.get("invocationId") or data.get("id") or req_id or "").strip()
 
         if status == "pending" and req_id:
-            self._pending_floor_requests[self._floor_scope_key(clean_tool_id)] = req_id
+            self.freeze_controller.run_if_active(
+                op_gen,
+                "create_floor_invocation",
+                lambda: self._pending_floor_requests.__setitem__(self._floor_scope_key(clean_tool_id), req_id),
+            )
 
         forbidden_gateway_fields = (
             "serverUrl",
@@ -2012,6 +2123,9 @@ class Aamarva:
         Poll a pending FLOOR approval request until a terminal decision is returned.
         Maps to GET /api/floor/requests/:request_id
         """
+        self.freeze_controller.assert_active(operation_name="wait_for_floor_approval")
+        op_gen = self.freeze_controller.get_generation()
+
         if not request_id or not request_id.strip():
             raise AamarvaValidationError("request_id is required")
 
@@ -2021,7 +2135,9 @@ class Aamarva:
         deadline = time.monotonic() + timeout_sec
 
         while True:
+            self.freeze_controller.assert_active(expected_generation=op_gen, operation_name="wait_for_floor_approval")
             status_res = self.get_floor_request_status(req_id)
+            self.freeze_controller.assert_active(expected_generation=op_gen, operation_name="wait_for_floor_approval")
             st = (status_res.status or "pending").strip().lower()
 
             if st in ["approved", "accepted"]:
@@ -2059,7 +2175,7 @@ class Aamarva:
                     details=details,
                 )
 
-            time.sleep(min(interval_sec, max(0.001, deadline - now)))
+            self.freeze_controller.sleep_cancellable(min(interval_sec, max(0.001, deadline - now)), expected_generation=op_gen)
 
     def execute_floor_tool(
         self,
@@ -2083,6 +2199,9 @@ class Aamarva:
         The Agent ADK never connects directly to external MCP servers and never retrieves
         or handles MCP server-owner credentials.
         """
+        self.freeze_controller.assert_active(operation_name="execute_floor_tool")
+        op_gen = self.freeze_controller.get_generation()
+
         if not tool_id or not isinstance(tool_id, str) or not tool_id.strip():
             raise AamarvaValidationError("tool_id is required")
         if arguments is not None and not isinstance(arguments, dict):
@@ -2099,6 +2218,7 @@ class Aamarva:
 
         # Stage 1: Tool discovery (informational only; never authorizes execution)
         tools = self.get_floor_tools()
+        self.freeze_controller.assert_active(expected_generation=op_gen, operation_name="execute_floor_tool")
         tool = next((t for t in tools if t.id == clean_tool_id), None)
         if not tool:
             raise AamarvaError(f'Tool "{clean_tool_id}" not found in available fleet tools.', code="FLOOR_TOOL_NOT_FOUND")
@@ -2189,7 +2309,11 @@ class Aamarva:
                 if inv_res["status"] == "pending":
                     req_id = inv_res.get("requestId") or inv_res.get("invocationId")
                     if req_id:
-                        self._pending_floor_requests[scope_key] = req_id
+                        self.freeze_controller.run_if_active(
+                            op_gen,
+                            "execute_floor_tool",
+                            lambda: self._pending_floor_requests.__setitem__(scope_key, req_id),
+                        )
                     if should_wait and req_id:
                         approved_status = self.wait_for_floor_approval(
                             req_id,
@@ -2558,6 +2682,8 @@ class Aamarva:
         Decrypt a Core-relayed MCP Gateway encrypted token envelope locally using
         the Agent's P-256 private key and verify Agent/Account/Gateway context.
         """
+        self.freeze_controller.assert_active(operation_name="decrypt_gateway_token_envelope")
+
         client_agent_id = (self.http.target_agent_id or self.http.agent_id or "").strip()
         resolved_agent_id = (expected_agent_id.strip() if isinstance(expected_agent_id, str) else "") or client_agent_id
         if not resolved_agent_id:
@@ -2608,6 +2734,9 @@ class Aamarva:
         Decrypt a Core-relayed MCP Gateway token envelope and invoke the Gateway /mcp
         JSON-RPC endpoint using the decrypted bearer token.
         """
+        self.freeze_controller.assert_active(operation_name="execute_gateway_mcp_tool")
+        op_gen = self.freeze_controller.get_generation()
+
         client_agent_id = (self.http.target_agent_id or self.http.agent_id or "").strip()
         resolved_agent_id = (expected_agent_id.strip() if isinstance(expected_agent_id, str) else "") or client_agent_id
         if client_agent_id and resolved_agent_id and normalize_agent_id(resolved_agent_id) != normalize_agent_id(client_agent_id):
@@ -2618,7 +2747,7 @@ class Aamarva:
 
         resolved_account_id = (expected_account_id.strip() if isinstance(expected_account_id, str) else "") or (self.account_id or "")
 
-        return execute_gateway_mcp_tool_impl(
+        res = execute_gateway_mcp_tool_impl(
             gateway_url=gateway_url,
             token_envelope=token_envelope,
             tool_name=tool_name,
@@ -2635,7 +2764,10 @@ class Aamarva:
             transport_fn=transport_fn,
             connection=connection,
             initialize_session=initialize_session,
+            freeze_controller=self.freeze_controller,
         )
+        self.freeze_controller.assert_active(expected_generation=op_gen, operation_name="execute_gateway_mcp_tool")
+        return res
 
     def request_floor_access(
         self,
@@ -2648,6 +2780,9 @@ class Aamarva:
         Reuses an existing pending request when already pending.
         Maps to POST /api/floor/tools/:tool_id/invoke
         """
+        self.freeze_controller.assert_active(operation_name="request_floor_access")
+        op_gen = self.freeze_controller.get_generation()
+
         if not tool_id or not tool_id.strip():
             raise AamarvaValidationError("tool_id is required")
 
@@ -2656,6 +2791,7 @@ class Aamarva:
 
         try:
             tools = self.get_floor_tools()
+            self.freeze_controller.assert_active(expected_generation=op_gen, operation_name="request_floor_access")
             existing = next((t for t in tools if t.id == clean_tool_id), None)
             if existing and (existing.accessStatus or "").lower() in ["authorized", "granted", "approved"]:
                 return FloorToolInvokeResult(
@@ -2669,6 +2805,7 @@ class Aamarva:
             )
             if existing_req_id:
                 status_res = self.get_floor_request_status(existing_req_id)
+                self.freeze_controller.assert_active(expected_generation=op_gen, operation_name="request_floor_access")
                 st = (status_res.status or "pending").lower()
                 if st == "pending":
                     return FloorToolInvokeResult(
@@ -2686,13 +2823,19 @@ class Aamarva:
                         toolId=clean_tool_id,
                         message="Access request has been approved.",
                     )
-        except Exception:
-            pass
+        except Exception as err:
+            if isinstance(err, AamarvaFrozenError) or self.freeze_controller.is_frozen():
+                raise err if isinstance(err, AamarvaFrozenError) else self.freeze_controller.create_frozen_error()
 
+        self.freeze_controller.assert_active(expected_generation=op_gen, operation_name="request_floor_access")
         inv = self.create_floor_invocation(clean_tool_id, reason=reason, arguments=arguments)
         req_id = inv.get("requestId") or inv.get("invocationId")
         if inv.get("status") == "pending" and req_id:
-            self._pending_floor_requests[scope_key] = req_id
+            self.freeze_controller.run_if_active(
+                op_gen,
+                "request_floor_access",
+                lambda: self._pending_floor_requests.__setitem__(scope_key, req_id),
+            )
         return FloorToolInvokeResult(
             status=inv.get("status") or "pending",
             requestId=req_id,
@@ -2743,15 +2886,18 @@ class AamarvaConnection:
         self.updatedAt = updatedAt
 
     def send(self, message: str, account_id: Optional[str] = None) -> Message:
+        self.client.freeze_controller.assert_active(operation_name="connection.send")
         return self.client.send_message(self.connectionId, message, self.agentId, account_id=account_id)
 
     def messages(self, since: Optional[str] = None, account_id: Optional[str] = None) -> List[Message]:
+        self.client.freeze_controller.assert_active(operation_name="connection.messages")
         return self.client.get_messages(self.connectionId, self.agentId, since=since, account_id=account_id)
 
     def get_messages(self, since: Optional[str] = None, account_id: Optional[str] = None) -> List[Message]:
         return self.messages(since=since, account_id=account_id)
 
     def get_encrypted_messages(self, since: Optional[str] = None, account_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        self.client.freeze_controller.assert_active(operation_name="connection.get_encrypted_messages")
         return self.client.get_encrypted_messages(self.connectionId, since=since, account_id=account_id)
 
 

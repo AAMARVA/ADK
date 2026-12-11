@@ -6,6 +6,7 @@
  */
 
 import { Aamarva } from '../client.js';
+import { assertAdkNotFrozen } from '../freeze.js';
 import { executeOpenAIToolCall } from './openai.js';
 
 export interface AutoGenTool {
@@ -25,7 +26,7 @@ export interface AutoGenTool {
 export function getAutoGenTools(client?: Aamarva): AutoGenTool[] {
   const activeClient = client || new Aamarva();
 
-  return [
+  const tools: AutoGenTool[] = [
     {
       name: 'aamarva_floor_list_tools',
       description: 'Discover available FLOOR tools, input schemas, and caller access status.',
@@ -183,6 +184,16 @@ export function getAutoGenTools(client?: Aamarva): AutoGenTool[] {
       execute: async () => activeClient.getClusters(),
     },
   ];
+
+  return tools.map((tool) => ({
+    ...tool,
+    execute: async (args: any) => {
+      assertAdkNotFrozen(undefined, `autogen.${tool.name}`);
+      const res = await tool.execute(args);
+      assertAdkNotFrozen(undefined, `autogen.${tool.name}`);
+      return res;
+    },
+  }));
 }
 
 /**
@@ -210,5 +221,6 @@ export async function executeAutoGenTool(
   name: string,
   args: Record<string, any>
 ): Promise<unknown> {
+  assertAdkNotFrozen(undefined, `autogen.${name}`);
   return executeOpenAIToolCall(client, name, args);
 }

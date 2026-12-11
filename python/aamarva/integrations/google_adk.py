@@ -149,7 +149,9 @@ def execute_google_function_call(client: Any, name: str, args: Dict[str, Any]) -
     """
     Executes a Google GenAI function call and returns a response content dict.
     """
+    from ..freeze import assert_adk_not_frozen
     try:
+        assert_adk_not_frozen(operation_name=f"google_adk:{name}")
         res = execute_openai_tool_call(client, name, args)
         return {"content": res}
     except Exception as e:

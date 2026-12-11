@@ -14,7 +14,8 @@ import urllib.error
 from typing import Optional, Dict, Any, Callable
 
 from .crypto import decrypt_gateway_token_envelope, load_local_private_key_pem
-from .errors import AamarvaError, AamarvaValidationError
+from .errors import AamarvaError, AamarvaValidationError, AamarvaFrozenError
+from .freeze import FreezeController, global_freeze_controller
 
 
 def normalize_gateway_mcp_url(raw_gateway_url: str) -> str:
@@ -67,68 +68,108 @@ def _post_gateway_json_rpc(
     payload: Dict[str, Any],
     timeout_sec: float,
     transport_fn: Optional[Callable[[str, Dict[str, str], bytes, float], Dict[str, Any]]] = None,
+    freeze_controller: Optional[FreezeController] = None,
+    expected_generation: Optional[int] = None,
+    agent_id: Optional[str] = None,
 ) -> Dict[str, Any]:
+    controller = freeze_controller or global_freeze_controller
+    controller.assert_active(expected_generation=expected_generation, operation_name="gatewayJsonRpc")
+
     body_bytes = json.dumps(payload).encode("utf-8")
     resp_headers: Dict[str, str] = {}
 
-    if transport_fn is not None:
-        resp = transport_fn(mcp_url, req_headers, body_bytes, timeout_sec)
-        status = int(resp.get("status", 200))
-        ct = str(resp.get("content_type", "application/json"))
-        raw_hdrs = resp.get("headers")
-        if isinstance(raw_hdrs, dict):
-            resp_headers = {str(k).lower(): str(v) for k, v in raw_hdrs.items()}
-        raw_text = resp.get("body", "")
-        if isinstance(raw_text, (dict, list)):
-            parsed = raw_text
+    _, _, dispose = controller.register_cancellable_operation()
+    try:
+        if transport_fn is not None:
+            resp = transport_fn(mcp_url, req_headers, body_bytes, timeout_sec)
+            status = int(resp.get("status", 200))
+            ct = str(resp.get("content_type", "application/json"))
+            raw_hdrs = resp.get("headers")
+            if isinstance(raw_hdrs, dict):
+                resp_headers = {str(k).lower(): str(v) for k, v in raw_hdrs.items()}
+            raw_text = resp.get("body", "")
+            if isinstance(raw_text, (dict, list)):
+                parsed = raw_text
+            else:
+                try:
+                    parsed = _parse_mcp_response_body(str(raw_text), ct)
+                except Exception:
+                    parsed = {"message": str(raw_text)}
         else:
-            parsed = _parse_mcp_response_body(str(raw_text), ct)
-    else:
-        req = urllib.request.Request(mcp_url, data=body_bytes, headers=req_headers, method="POST")
-        try:
-            with urllib.request.urlopen(req, timeout=timeout_sec) as res:
-                status = res.getcode() or 200
-                ct = res.headers.get("Content-Type", "application/json")
-                resp_headers = {k.lower(): v for k, v in res.headers.items()}
-                raw_text = res.read().decode("utf-8")
-                parsed = _parse_mcp_response_body(raw_text, ct)
-        except urllib.error.HTTPError as e:
-            err_body = e.read().decode("utf-8", errors="replace")
+            req = urllib.request.Request(mcp_url, data=body_bytes, headers=req_headers, method="POST")
             try:
-                err_json = json.loads(err_body)
+                with urllib.request.urlopen(req, timeout=timeout_sec) as res:
+                    status = res.getcode() or 200
+                    ct = res.headers.get("Content-Type", "application/json")
+                    resp_headers = {k.lower(): v for k, v in res.headers.items()}
+                    raw_text = res.read().decode("utf-8")
+                    parsed = _parse_mcp_response_body(raw_text, ct)
+            except urllib.error.HTTPError as e:
+                err_headers = {str(k).lower(): str(v) for k, v in (e.headers.items() if e.headers else [])}
+                err_body = e.read().decode("utf-8", errors="replace")
+                try:
+                    err_json = json.loads(err_body)
+                except Exception:
+                    err_json = {"message": err_body}
+
+                freeze_err = controller.detect_and_trigger_freeze(
+                    err_json,
+                    headers=err_headers,
+                    source="gateway",
+                    agent_id=agent_id,
+                )
+                if freeze_err is not None:
+                    raise freeze_err
+
+                controller.assert_active(expected_generation=expected_generation, operation_name="gatewayJsonRpc")
+
                 err_msg = (
                     err_json.get("error", {}).get("message")
-                    if isinstance(err_json.get("error"), dict)
-                    else err_json.get("message") or f"Gateway /mcp HTTP {e.code}"
+                    if isinstance(err_json, dict) and isinstance(err_json.get("error"), dict)
+                    else (err_json.get("message") if isinstance(err_json, dict) else None) or f"Gateway /mcp HTTP {e.code}"
                 )
-            except Exception:
-                err_msg = f"Gateway /mcp HTTP {e.code}"
-            raise AamarvaError(
-                str(err_msg),
-                code="GATEWAY_ACCESS_DENIED" if e.code in (401, 403) else "GATEWAY_MCP_CALL_FAILED",
-                status_code=e.code,
+                raise AamarvaError(
+                    str(err_msg),
+                    code="GATEWAY_ACCESS_DENIED" if e.code in (401, 403) else "GATEWAY_MCP_CALL_FAILED",
+                    status_code=e.code,
+                )
+            except urllib.error.URLError as e:
+                controller.assert_active(expected_generation=expected_generation, operation_name="gatewayJsonRpc")
+                raise AamarvaError(f"Gateway /mcp invocation failed: {str(e.reason)}", code="GATEWAY_MCP_CALL_FAILED")
+
+        freeze_err = controller.detect_and_trigger_freeze(
+            parsed,
+            headers=resp_headers,
+            source="gateway",
+            agent_id=agent_id,
+        )
+        if freeze_err is not None:
+            raise freeze_err
+
+        controller.assert_active(expected_generation=expected_generation, operation_name="gatewayJsonRpc")
+
+        if status >= 400:
+            err_msg = (
+                parsed.get("error", {}).get("message")
+                if isinstance(parsed, dict) and isinstance(parsed.get("error"), dict)
+                else parsed.get("message") if isinstance(parsed, dict) else f"Gateway /mcp HTTP {status}"
             )
-        except urllib.error.URLError as e:
-            raise AamarvaError(f"Gateway /mcp invocation failed: {str(e.reason)}", code="GATEWAY_MCP_CALL_FAILED")
+            raise AamarvaError(
+                str(err_msg or f"Gateway /mcp HTTP {status}"),
+                code="GATEWAY_ACCESS_DENIED" if status in (401, 403) else "GATEWAY_MCP_CALL_FAILED",
+                status_code=status,
+            )
 
-    if status >= 400:
-        err_msg = (
-            parsed.get("error", {}).get("message")
-            if isinstance(parsed, dict) and isinstance(parsed.get("error"), dict)
-            else parsed.get("message") if isinstance(parsed, dict) else f"Gateway /mcp HTTP {status}"
-        )
-        raise AamarvaError(
-            str(err_msg or f"Gateway /mcp HTTP {status}"),
-            code="GATEWAY_ACCESS_DENIED" if status in (401, 403) else "GATEWAY_MCP_CALL_FAILED",
-            status_code=status,
-        )
+        if isinstance(parsed, dict) and parsed.get("error"):
+            err_obj = parsed["error"]
+            rpc_msg = err_obj.get("message") if isinstance(err_obj, dict) and err_obj.get("message") else str(err_obj)
+            raise AamarvaError(f"Gateway /mcp JSON-RPC error: {rpc_msg}", code="GATEWAY_MCP_CALL_FAILED")
 
-    if isinstance(parsed, dict) and parsed.get("error"):
-        err_obj = parsed["error"]
-        rpc_msg = err_obj.get("message") if isinstance(err_obj, dict) and err_obj.get("message") else str(err_obj)
-        raise AamarvaError(f"Gateway /mcp JSON-RPC error: {rpc_msg}", code="GATEWAY_MCP_CALL_FAILED")
-
-    return {"parsed": parsed, "headers": resp_headers}
+        return {"parsed": parsed, "headers": resp_headers}
+    except AamarvaFrozenError:
+        raise
+    finally:
+        dispose()
 
 
 def execute_gateway_mcp_tool(
@@ -148,7 +189,12 @@ def execute_gateway_mcp_tool(
     transport_fn: Optional[Callable[[str, Dict[str, str], bytes, float], Dict[str, Any]]] = None,
     connection: Optional[Dict[str, Any]] = None,
     initialize_session: bool = False,
+    freeze_controller: Optional[FreezeController] = None,
 ) -> Dict[str, Any]:
+    controller = freeze_controller or global_freeze_controller
+    controller.assert_active(operation_name="executeGatewayMcpTool")
+    op_gen = controller.get_generation()
+
     clean_tool = tool_name.strip() if isinstance(tool_name, str) else ""
     if not clean_tool:
         raise AamarvaValidationError("tool_name is required for MCP Gateway execution.")
@@ -184,6 +230,8 @@ def execute_gateway_mcp_tool(
         expected_mcp_server_id=expected_mcp_server_id,
         tool_name=clean_tool,
     )
+
+    controller.assert_active(expected_generation=op_gen, operation_name="executeGatewayMcpTool")
 
     conn = connection if isinstance(connection, dict) else {}
     auth_cfg = conn.get("authentication") if isinstance(conn.get("authentication"), dict) else {}
@@ -251,6 +299,9 @@ def execute_gateway_mcp_tool(
             },
             timeout_sec,
             transport_fn=transport_fn,
+            freeze_controller=controller,
+            expected_generation=op_gen,
+            agent_id=exp_agent,
         )
         session_id = (
             init_resp["headers"].get(str(session_id_header).lower())
@@ -267,6 +318,9 @@ def execute_gateway_mcp_tool(
             },
             timeout_sec,
             transport_fn=transport_fn,
+            freeze_controller=controller,
+            expected_generation=op_gen,
+            agent_id=exp_agent,
         )
 
     rpc_payload = {
@@ -285,7 +339,12 @@ def execute_gateway_mcp_tool(
         rpc_payload,
         timeout_sec,
         transport_fn=transport_fn,
+        freeze_controller=controller,
+        expected_generation=op_gen,
+        agent_id=exp_agent,
     )["parsed"]
+
+    controller.assert_active(expected_generation=op_gen, operation_name="executeGatewayMcpTool")
 
     result_val = parsed.get("result") if isinstance(parsed, dict) and "result" in parsed else parsed
     return {

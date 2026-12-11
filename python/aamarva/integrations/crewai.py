@@ -56,6 +56,7 @@ class AamarvaFloorTool(BaseTool):
             self.client = client
 
     def _run(self, **kwargs) -> str:
+        from ..freeze import assert_adk_not_frozen
         action = kwargs.get("action", "list")
         tool_id = kwargs.get("tool_id")
         reason = kwargs.get("reason")
@@ -63,6 +64,7 @@ class AamarvaFloorTool(BaseTool):
         arguments = kwargs.get("arguments") or {}
 
         try:
+            assert_adk_not_frozen(operation_name=f"crewai:floor:{action}")
             if action == "list":
                 res = self.client.get_floor_tools()
             elif action == "request_access":
@@ -124,6 +126,8 @@ class AamarvaMessagingTool(BaseTool):
             return "Error: [INVALID_ARGUMENT] connection_id is required."
 
         try:
+            from ..freeze import assert_adk_not_frozen
+            assert_adk_not_frozen(operation_name=f"crewai:messaging:{action}")
             if action == "send":
                 if content is None:
                     return "Error: [INVALID_ARGUMENT] content is required for send action."
@@ -176,6 +180,8 @@ class AamarvaClusterTool(BaseTool):
         cluster_id = kwargs.get("cluster_id")
 
         try:
+            from ..freeze import assert_adk_not_frozen
+            assert_adk_not_frozen(operation_name=f"crewai:cluster:{action}")
             if action == "list":
                 res = self.client.get_clusters()
             elif action == "send":
@@ -232,7 +238,9 @@ class AamarvaWatchtowerTool(BaseTool):
             self.client = client
 
     def _run(self, limit: int = 10, **kwargs) -> str:
+        from ..freeze import assert_adk_not_frozen
         try:
+            assert_adk_not_frozen(operation_name="crewai:watchtower")
             res = self.client.get_watchtower_activity(limit)
             return json.dumps(res, default=str) if isinstance(res, (dict, list)) else str(res)
         except Exception as e:
