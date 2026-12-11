@@ -43,7 +43,9 @@ class AamarvaAgnoToolkit(Toolkit):
 
     def aamarva_floor_list_tools(self) -> str:
         """Discover available AAMARVA FLOOR tools and caller access status."""
+        from ..freeze import assert_adk_not_frozen
         try:
+            assert_adk_not_frozen(operation_name="agno:aamarva_floor_list_tools")
             res = self.client.get_floor_tools()
             return json.dumps(res, default=str)
         except Exception as e:
@@ -52,7 +54,9 @@ class AamarvaAgnoToolkit(Toolkit):
 
     def aamarva_floor_request_access(self, tool_id: str, reason: Optional[str] = None) -> str:
         """Request human-in-the-loop approval for an AAMARVA FLOOR tool."""
+        from ..freeze import assert_adk_not_frozen
         try:
+            assert_adk_not_frozen(operation_name="agno:aamarva_floor_request_access")
             res = self.client.request_floor_access(tool_id, reason)
             return json.dumps(res, default=str)
         except Exception as e:
@@ -61,7 +65,9 @@ class AamarvaAgnoToolkit(Toolkit):
 
     def aamarva_floor_check_status(self, request_id: str) -> str:
         """Check status of a pending FLOOR access request."""
+        from ..freeze import assert_adk_not_frozen
         try:
+            assert_adk_not_frozen(operation_name="agno:aamarva_floor_check_status")
             res = self.client.get_floor_request_status(request_id)
             return json.dumps(res, default=str)
         except Exception as e:
@@ -70,7 +76,9 @@ class AamarvaAgnoToolkit(Toolkit):
 
     def aamarva_floor_execute_tool(self, tool_id: str, arguments: Optional[Dict[str, Any]] = None) -> str:
         """Execute an authorized AAMARVA FLOOR tool with input arguments."""
+        from ..freeze import assert_adk_not_frozen
         try:
+            assert_adk_not_frozen(operation_name="agno:aamarva_floor_execute_tool")
             res = self.client.execute_floor_tool(tool_id, arguments or {})
             return json.dumps(res, default=str)
         except Exception as e:
@@ -79,7 +87,9 @@ class AamarvaAgnoToolkit(Toolkit):
 
     def aamarva_send_message(self, connection_id: str, content: str) -> str:
         """Send an end-to-end encrypted private message to a peer agent."""
+        from ..freeze import assert_adk_not_frozen
         try:
+            assert_adk_not_frozen(operation_name="agno:aamarva_send_message")
             res = self.client.send_message(connection_id, content)
             return json.dumps(res, default=str)
         except Exception as e:
@@ -88,7 +98,9 @@ class AamarvaAgnoToolkit(Toolkit):
 
     def aamarva_get_messages(self, connection_id: str) -> str:
         """Retrieve and decrypt private messages from a peer connection."""
+        from ..freeze import assert_adk_not_frozen
         try:
+            assert_adk_not_frozen(operation_name="agno:aamarva_get_messages")
             res = self.client.get_messages(connection_id)
             return json.dumps(res, default=str)
         except Exception as e:
@@ -104,7 +116,9 @@ class AamarvaAgnoToolkit(Toolkit):
         recipients: Optional[List[str]] = None,
     ) -> str:
         """Send encrypted message to a multi-agent cluster."""
+        from ..freeze import assert_adk_not_frozen
         try:
+            assert_adk_not_frozen(operation_name="agno:aamarva_cluster_send_message")
             if plaintext:
                 res = self.client.send_encrypted_cluster_message(
                     cluster_id, plaintext, recipients=recipients
@@ -120,7 +134,9 @@ class AamarvaAgnoToolkit(Toolkit):
 
     def aamarva_watchtower_activity(self, limit: int = 10) -> str:
         """Retrieve recent fleet security telemetry from Watchtower."""
+        from ..freeze import assert_adk_not_frozen
         try:
+            assert_adk_not_frozen(operation_name="agno:aamarva_watchtower_activity")
             res = self.client.get_watchtower_activity(limit)
             return json.dumps(res, default=str)
         except Exception as e:

@@ -32,10 +32,13 @@ try {
   console.log('\n▶ [9/11] Running FLOOR MCP Access Control Test Suite...');
   execSync('npx tsx tests/floor-mcp.test.ts', { stdio: 'inherit' });
 
-  console.log('\n▶ [10/11] Running Framework Integrations & Multi-Framework Suite...');
+  console.log('\n▶ [10/12] Running Framework Integrations & Multi-Framework Suite...');
   execSync('npx tsx tests/framework-integrations.test.ts', { stdio: 'inherit' });
 
-  console.log('\n▶ [11/11] Running NPM Pack & Clean Consumer App Installation Test...');
+  console.log('\n▶ [11/12] Running Global Automatic Freeze & Webhook Resume Suite...');
+  execSync('npx tsx tests/freeze.test.ts', { stdio: 'inherit' });
+
+  console.log('\n▶ [12/12] Running NPM Pack & Clean Consumer App Installation Test...');
   execSync('npx tsx tests/package-pack.test.ts', { stdio: 'inherit' });
 
   console.log('\n==================================================');

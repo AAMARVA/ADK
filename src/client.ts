@@ -47,6 +47,10 @@ import {
   DecryptGatewayTokenEnvelopeOptions,
   GatewayConnectionConfig,
   ExecuteGatewayMcpToolOptions,
+  FreezeSecurityLogEntry,
+  FreezeStatusSnapshot,
+  FreezeWebhookProcessResult,
+  FreezeWebhookVerifierConfig,
 } from './types.js';
 import {
   normalizeAgent,
@@ -80,7 +84,18 @@ import {
   executeGatewayMcpTool as executeGatewayMcpToolImpl,
   type GatewayMcpCallResult,
 } from './mcp-executor.js';
-import { AamarvaValidationError, AamarvaError, AamarvaForbiddenError } from './errors.js';
+import {
+  AamarvaValidationError,
+  AamarvaError,
+  AamarvaForbiddenError,
+  AamarvaFrozenError,
+} from './errors.js';
+import {
+  AdkBackgroundWorker,
+  AdkOperationQueue,
+  FreezeController,
+  globalFreezeController,
+} from './freeze.js';
 
 interface CachedClusterKeyEntry {
   key: Buffer;
@@ -92,6 +107,8 @@ interface CachedClusterKeyEntry {
 
 export class Aamarva {
   public readonly http: HttpClient;
+  public readonly freezeController: FreezeController = globalFreezeController;
+  private freezeWebhookConfig?: FreezeWebhookVerifierConfig;
   private configuredAccountId?: string;
   private registeredAgentId?: string;
   private registeredKeyFingerprint?: string;
@@ -102,7 +119,82 @@ export class Aamarva {
   constructor(config: AamarvaConfig = {}) {
     this.http = new HttpClient(config);
     this.configuredAccountId = config.accountId?.trim() || undefined;
+    if (config.agentId?.trim()) {
+      this.freezeController.bindAgentId(config.agentId.trim());
+    }
+    if (config.freezeWebhook) {
+      this.freezeWebhookConfig = { ...config.freezeWebhook };
+      this.freezeController.configureWebhookVerifier(config.freezeWebhook);
+    }
+
+    const weakSelf = new WeakRef(this);
+    const unsubscribe = this.freezeController.onStateChange(() => {
+      const self = weakSelf.deref();
+      if (!self) {
+        unsubscribe();
+        return;
+      }
+      self.clearLocalVolatileState();
+    });
+
     this.http.setOnAuthSuccess(() => this.registerPublicKey());
+  }
+
+  private clearLocalVolatileState(): void {
+    this.clusterKeyCache.clear();
+    this.pendingFloorRequests.clear();
+    this.registeredAgentId = undefined;
+    this.registeredKeyFingerprint = undefined;
+    this.isRegisteringKey = false;
+  }
+
+  public isFrozen(): boolean {
+    return this.freezeController.isFrozen();
+  }
+
+  public getFreezeStatus(): FreezeStatusSnapshot {
+    return this.freezeController.getStatus();
+  }
+
+  public getFreezeSecurityLogs(): FreezeSecurityLogEntry[] {
+    return this.freezeController.getSecurityLogs();
+  }
+
+  public handleFreezeWebhook(
+    payload: unknown,
+    overrideConfig?: FreezeWebhookVerifierConfig
+  ): Promise<FreezeWebhookProcessResult> {
+    const mergedVerifier: FreezeWebhookVerifierConfig = {
+      ...this.freezeWebhookConfig,
+      ...overrideConfig,
+    };
+    return this.freezeController.handleWebhook(payload, {
+      verifier: mergedVerifier,
+      clientAgentId: this.agentId,
+    });
+  }
+
+  public createFreezeWebhookHandler(
+    overrideConfig?: FreezeWebhookVerifierConfig
+  ): ReturnType<FreezeController['createWebhookHttpHandler']> {
+    const mergedVerifier: FreezeWebhookVerifierConfig = {
+      ...this.freezeWebhookConfig,
+      ...overrideConfig,
+    };
+    return this.freezeController.createWebhookHttpHandler(mergedVerifier, {
+      clientAgentId: this.agentId,
+    });
+  }
+
+  public createOperationQueue(): AdkOperationQueue {
+    return this.freezeController.createOperationQueue();
+  }
+
+  public createBackgroundWorker(
+    task: (signal: AbortSignal, generation: number) => Promise<void> | void,
+    intervalMs = 1000
+  ): AdkBackgroundWorker {
+    return this.freezeController.createBackgroundWorker(task, intervalMs);
   }
 
   public setAccountId(accountId?: string): void {
@@ -142,6 +234,9 @@ export class Aamarva {
    * Register local public key automatically via PUT /api/agents/me/e2ee (idempotent).
    */
   public async registerPublicKey(options?: { force?: boolean; agentId?: string }): Promise<void> {
+    this.freezeController.assertActive(undefined, 'registerPublicKey');
+    const opGen = this.freezeController.getGeneration();
+
     if (this.isRegisteringKey) {
       return;
     }
@@ -159,14 +254,21 @@ export class Aamarva {
         const authoritativeId = meData.agentId || meData.id;
         if (authoritativeId && typeof authoritativeId === 'string' && authoritativeId.trim()) {
           myAgentId = authoritativeId.trim();
-          if (this.http.getApiKey()) {
-            this.http.setCredentials(myAgentId, this.http.getApiKey()!, true);
-          }
+          this.freezeController.runIfActive(opGen, 'registerPublicKey', () => {
+            if (this.http.getApiKey()) {
+              this.http.setCredentials(myAgentId!, this.http.getApiKey()!, true);
+            }
+          });
         }
-      } catch {
+      } catch (err: unknown) {
+        if (err instanceof AamarvaFrozenError || this.freezeController.isFrozen()) {
+          throw err instanceof AamarvaFrozenError ? err : this.freezeController.createFrozenError();
+        }
         // Fall back to 'me' only if me() profile cannot be resolved
       }
     }
+
+    this.freezeController.assertActive(opGen, 'registerPublicKey');
 
     if (!myAgentId) {
       myAgentId = 'me';
@@ -234,12 +336,17 @@ export class Aamarva {
         });
       }
 
-      this.registeredAgentId = myAgentId;
-      this.registeredKeyFingerprint = localFp;
+      this.freezeController.runIfActive(opGen, 'registerPublicKey', () => {
+        this.registeredAgentId = myAgentId;
+        this.registeredKeyFingerprint = localFp;
+      });
     } catch (err: any) {
       if (!options?.agentId || this.registeredAgentId === myAgentId) {
         this.registeredAgentId = undefined;
         this.registeredKeyFingerprint = undefined;
+      }
+      if (err instanceof AamarvaFrozenError || this.freezeController.isFrozen()) {
+        throw err instanceof AamarvaFrozenError ? err : this.freezeController.createFrozenError();
       }
       if (err instanceof AamarvaError && err.code === 'E2EE_KEY_REGISTRATION_FAILED') {
         throw err;
@@ -264,10 +371,14 @@ export class Aamarva {
    * Resolve authoritative owning master account/agent ID from profile metadata.
    */
   public async resolveMasterAgentId(): Promise<string> {
+    this.freezeController.assertActive(undefined, 'resolveMasterAgentId');
     let me: Agent;
     try {
       me = await this.me();
     } catch (err: any) {
+      if (err instanceof AamarvaFrozenError || this.freezeController.isFrozen()) {
+        throw err instanceof AamarvaFrozenError ? err : this.freezeController.createFrozenError();
+      }
       if (err instanceof AamarvaError && err.code === 'MASTER_RESOLUTION_FAILED') {
         throw err;
       }
@@ -299,11 +410,16 @@ export class Aamarva {
    * Maps to POST /api/auth/login
    */
   public async login(options?: LoginOptions): Promise<AuthTokens> {
+    this.freezeController.assertActive(undefined, 'login');
+    const opGen = this.freezeController.getGeneration();
+
     if (options?.agentId && options?.apiKey) {
       this.http.setCredentials(options.agentId, options.apiKey);
+      this.freezeController.bindAgentId(options.agentId);
     }
 
     await this.http.ensureAuthenticated();
+    this.freezeController.assertActive(opGen, 'login');
     const tokens = this.http.getTokens();
 
     if (!tokens.accessToken || !tokens.refreshToken) {
@@ -316,11 +432,16 @@ export class Aamarva {
     try {
       await this.registerPublicKey();
     } catch (err: any) {
+      if (err instanceof AamarvaFrozenError || this.freezeController.isFrozen()) {
+        throw err instanceof AamarvaFrozenError ? err : this.freezeController.createFrozenError();
+      }
       throw new AamarvaError(`Public-key registration failed during agent authentication: ${err.message}`, {
         code: 'E2EE_KEY_REGISTRATION_FAILED',
         cause: err,
       });
     }
+
+    this.freezeController.assertActive(opGen, 'login');
 
     return {
       accessToken: tokens.accessToken,
@@ -341,15 +462,19 @@ export class Aamarva {
    * Maps to GET /api/agents/me
    */
   public async me(): Promise<Agent> {
+    this.freezeController.assertActive(undefined, 'me');
+    const opGen = this.freezeController.getGeneration();
     const response = await this.http.request<unknown>({
       method: 'GET',
       path: '/agents/me',
       auth: true,
     });
     const agent = normalizeAgent(response.data);
-    if (!this.configuredAccountId && agent.accountId) {
-      this.configuredAccountId = agent.accountId;
-    }
+    this.freezeController.runIfActive(opGen, 'me', () => {
+      if (!this.configuredAccountId && agent.accountId) {
+        this.configuredAccountId = agent.accountId;
+      }
+    });
     return agent;
   }
 
@@ -1380,6 +1505,8 @@ export class Aamarva {
     if (!clusterId?.trim()) {
       throw new AamarvaValidationError('clusterId is required.');
     }
+    this.freezeController.assertActive(undefined, 'distributeClusterKey');
+    const opGen = this.freezeController.getGeneration();
 
     if (options.epoch !== undefined) {
       const parsedOptEpoch = this.parsePositiveIntStrict(options.epoch);
@@ -1483,12 +1610,14 @@ export class Aamarva {
       keyPackages,
     });
 
-    this.clusterKeyCache.set(this.getClusterCacheKey(clusterId.trim(), epoch, ctx.audienceHash), {
-      key: clusterKey,
-      keyFingerprint,
-      rosterHash: ctx.rosterHash,
-      audienceHash: ctx.audienceHash,
-      epoch,
+    this.freezeController.runIfActive(opGen, 'distributeClusterKey', () => {
+      this.clusterKeyCache.set(this.getClusterCacheKey(clusterId.trim(), epoch, ctx.audienceHash), {
+        key: clusterKey,
+        keyFingerprint,
+        rosterHash: ctx.rosterHash,
+        audienceHash: ctx.audienceHash,
+        epoch,
+      });
     });
 
     return {
@@ -1562,6 +1691,8 @@ export class Aamarva {
     if (!clusterId?.trim()) {
       throw new AamarvaValidationError('clusterId is required.');
     }
+    this.freezeController.assertActive(undefined, 'getClusterKeyEntry');
+    const opGen = this.freezeController.getGeneration();
     const cleanClusterId = clusterId.trim();
     const validEpoch = this.parsePositiveIntStrict(epoch);
     if (validEpoch === undefined) {
@@ -1745,7 +1876,9 @@ export class Aamarva {
       epoch: validEpoch,
     };
 
-    this.clusterKeyCache.set(cacheKey, entry);
+    this.freezeController.runIfActive(opGen, 'getClusterKeyEntry', () => {
+      this.clusterKeyCache.set(cacheKey, entry);
+    });
     return entry;
   }
 
@@ -2158,6 +2291,7 @@ export class Aamarva {
    * Maps to GET /api/watchtower/stream
    */
   public getWatchtowerStreamUrl(ticket?: string): string {
+    this.freezeController.assertActive(undefined, 'getWatchtowerStreamUrl');
     const qs = ticket ? `?ticket=${encodeURIComponent(ticket)}` : '';
     return `${this.http.getBaseUrl()}/watchtower/stream${qs}`;
   }
@@ -2295,6 +2429,8 @@ export class Aamarva {
     if (!toolId?.trim()) {
       throw new AamarvaValidationError('toolId is required.');
     }
+    this.freezeController.assertActive(undefined, 'createFloorInvocation');
+    const opGen = this.freezeController.getGeneration();
 
     let response: any;
     try {
@@ -2329,9 +2465,11 @@ export class Aamarva {
       : undefined;
     const invocationId = String(data.invocationId || data.id || requestId || '').trim();
 
-    if (status === 'pending' && requestId) {
-      this.pendingFloorRequests.set(this.getFloorScopeKey(toolId.trim()), requestId);
-    }
+    this.freezeController.runIfActive(opGen, 'createFloorInvocation', () => {
+      if (status === 'pending' && requestId) {
+        this.pendingFloorRequests.set(this.getFloorScopeKey(toolId.trim()), requestId);
+      }
+    });
 
     const forbiddenGatewayFields = ['serverUrl', 'mcpServerUrl', 'server', 'auth', 'authentication', 'authConfig', 'grantToken', 'accessToken'];
     for (const field of forbiddenGatewayFields) {
@@ -2364,6 +2502,9 @@ export class Aamarva {
     requestId: string,
     options: { pollIntervalMs?: number; timeoutMs?: number; toolId?: string } = {}
   ): Promise<FloorAccessRequestStatus> {
+    this.freezeController.assertActive(undefined, 'waitForFloorApproval');
+    const opGen = this.freezeController.getGeneration();
+
     if (!requestId?.trim()) {
       throw new AamarvaValidationError('requestId is required.');
     }
@@ -2374,7 +2515,9 @@ export class Aamarva {
     const deadline = Date.now() + timeoutMs;
 
     while (true) {
+      this.freezeController.assertActive(opGen, 'waitForFloorApproval');
       const statusRes = await this.getFloorRequestStatus(reqId);
+      this.freezeController.assertActive(opGen, 'waitForFloorApproval');
       const st = (statusRes.status || 'pending').trim().toLowerCase();
 
       if (st === 'approved' || st === 'accepted') {
@@ -2415,7 +2558,7 @@ export class Aamarva {
       }
 
       const waitMs = Math.min(pollIntervalMs, Math.max(1, deadline - Date.now()));
-      await new Promise((resolve) => setTimeout(resolve, waitMs));
+      await this.freezeController.sleepCancellable(waitMs, opGen);
     }
   }
 
@@ -2431,6 +2574,9 @@ export class Aamarva {
     args: Record<string, unknown> = {},
     options: ExecuteFloorToolOptions = {}
   ): Promise<FloorToolInvokeResult> {
+    this.freezeController.assertActive(undefined, 'executeFloorTool');
+    const opGen = this.freezeController.getGeneration();
+
     if (!toolId?.trim()) {
       throw new AamarvaValidationError('toolId is required.');
     }
@@ -2450,6 +2596,7 @@ export class Aamarva {
 
     // Stage 1: Tool discovery (informational only; never authorizes execution)
     const tools = await this.getFloorTools();
+    this.freezeController.assertActive(opGen, 'executeFloorTool');
     const tool = tools.find((t) => t.id === cleanToolId);
     if (!tool) {
       throw new AamarvaError(`Tool "${cleanToolId}" not found in available fleet tools.`, {
@@ -2553,9 +2700,11 @@ export class Aamarva {
 
         if (invRes.status === 'pending') {
           const reqId = invRes.requestId || invRes.invocationId;
-          if (reqId) {
-            this.pendingFloorRequests.set(scopeKey, reqId);
-          }
+          this.freezeController.runIfActive(opGen, 'executeFloorTool', () => {
+            if (reqId) {
+              this.pendingFloorRequests.set(scopeKey, reqId);
+            }
+          });
           if (shouldWait && reqId) {
             const approvedStatus = await this.waitForFloorApproval(reqId, {
               pollIntervalMs: options.pollIntervalMs,
@@ -2597,6 +2746,8 @@ export class Aamarva {
         }
       }
     }
+
+    this.freezeController.assertActive(opGen, 'executeFloorTool');
 
     if (!invocationId) {
       throw new AamarvaError('FLOOR invocation creation failed to return a valid invocationId.', {
@@ -2990,6 +3141,7 @@ export class Aamarva {
         (typeof rawTokenEnvelope === 'string' && rawTokenEnvelope.trim().length > 0);
 
       if (hasTokenEnvelope && resolvedGatewayUrl) {
+        this.freezeController.assertActive(opGen, 'executeFloorTool.gateway');
         const resolvedAccount =
           options.accountId?.trim() ||
           this.configuredAccountId ||
@@ -3012,6 +3164,8 @@ export class Aamarva {
           connection: connConfig,
         });
 
+        this.freezeController.assertActive(opGen, 'executeFloorTool');
+
         return {
           status: rawStatus === 'executed' || rawStatus === 'completed' ? rawStatus : 'executed',
           invocationId,
@@ -3026,6 +3180,7 @@ export class Aamarva {
       });
     }
     const executionResult = 'result' in data && data.result !== undefined ? data.result : data.output;
+    this.freezeController.assertActive(opGen, 'executeFloorTool');
 
     return {
       status: rawStatus === 'executed' || rawStatus === 'completed' ? rawStatus : 'approved',
@@ -3044,6 +3199,7 @@ export class Aamarva {
     envelope: GatewayTokenEnvelope,
     options: Partial<DecryptGatewayTokenEnvelopeOptions> & { privateKey?: unknown; keyEpoch?: number } = {}
   ): GatewayTokenEnvelopePlaintext {
+    this.freezeController.assertActive(undefined, 'decryptGatewayTokenEnvelope');
     const clientAgentId = (this.http.getTargetAgentId() || this.http.getAgentId() || this.agentId || '').trim();
     const expectedAgentId = (options.expectedAgentId || clientAgentId).trim();
     if (!expectedAgentId) {
@@ -3085,6 +3241,9 @@ export class Aamarva {
   public async executeGatewayMcpTool(
     options: ExecuteGatewayMcpToolOptions
   ): Promise<GatewayMcpCallResult> {
+    this.freezeController.assertActive(undefined, 'executeGatewayMcpTool');
+    const opGen = this.freezeController.getGeneration();
+
     const clientAgentId = (this.http.getTargetAgentId() || this.http.getAgentId() || this.agentId || '').trim();
     const expectedAgentId = (options.expectedAgentId || clientAgentId).trim();
     if (clientAgentId && expectedAgentId && normalizeAgentId(expectedAgentId) !== normalizeAgentId(clientAgentId)) {
@@ -3096,12 +3255,14 @@ export class Aamarva {
 
     const expectedAccountId = (options.expectedAccountId || this.configuredAccountId || '').trim();
 
-    return executeGatewayMcpToolImpl({
+    const res = await executeGatewayMcpToolImpl({
       ...options,
       expectedAgentId,
       expectedAccountId,
       fetch: options.fetch || this.http.getFetch(),
     });
+    this.freezeController.assertActive(opGen, 'executeGatewayMcpTool');
+    return res;
   }
 
   /**
@@ -3114,6 +3275,9 @@ export class Aamarva {
     reason?: string,
     args?: Record<string, unknown>
   ): Promise<FloorToolInvokeResult> {
+    this.freezeController.assertActive(undefined, 'requestFloorAccess');
+    const opGen = this.freezeController.getGeneration();
+
     if (!toolId?.trim()) {
       throw new AamarvaValidationError('toolId is required.');
     }
@@ -3123,6 +3287,7 @@ export class Aamarva {
 
     try {
       const tools = await this.getFloorTools();
+      this.freezeController.assertActive(opGen, 'requestFloorAccess');
       const existing = tools.find((t) => t.id === cleanToolId);
       if (existing && ['authorized', 'granted', 'approved'].includes((existing.accessStatus || '').toLowerCase())) {
         return {
@@ -3134,6 +3299,7 @@ export class Aamarva {
       const existingReqId = existing?.requestId?.trim() || this.pendingFloorRequests.get(scopeKey);
       if (existingReqId) {
         const statusRes = await this.getFloorRequestStatus(existingReqId);
+        this.freezeController.assertActive(opGen, 'requestFloorAccess');
         const st = (statusRes.status || 'pending').toLowerCase();
         if (st === 'pending') {
           return {
@@ -3154,11 +3320,16 @@ export class Aamarva {
           };
         }
       }
-    } catch {
+    } catch (err: unknown) {
+      if (err instanceof AamarvaFrozenError || this.freezeController.isFrozen()) {
+        throw err instanceof AamarvaFrozenError ? err : this.freezeController.createFrozenError();
+      }
       // Fall through to invocation submission
     }
 
+    this.freezeController.assertActive(opGen, 'requestFloorAccess');
     const inv = await this.createFloorInvocation(cleanToolId, { reason, arguments: args });
+    this.freezeController.assertActive(opGen, 'requestFloorAccess');
     const reqId = inv.requestId || inv.invocationId;
     if (inv.status === 'pending' && reqId) {
       this.pendingFloorRequests.set(scopeKey, reqId);

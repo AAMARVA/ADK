@@ -74,6 +74,8 @@ def execute_langchain_tool(client: Any, name: str, input_args: Any) -> str:
     """
     Executes a LangChain tool by name.
     """
+    from ..freeze import assert_adk_not_frozen
+    assert_adk_not_frozen(operation_name=f"langchain:{name}")
     tools = get_langchain_tools(client)
     tool = next((t for t in tools if t.name == name), None)
     if not tool:

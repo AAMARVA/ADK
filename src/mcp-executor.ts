@@ -7,11 +7,12 @@
  */
 
 import crypto from 'node:crypto';
-import { AamarvaError, AamarvaValidationError } from './errors.js';
+import { AamarvaError, AamarvaFrozenError, AamarvaValidationError } from './errors.js';
 import {
   decryptGatewayTokenEnvelope,
   getLocalIdentityKeyPair,
 } from './crypto.js';
+import { globalFreezeController } from './freeze.js';
 import type {
   ExecuteGatewayMcpToolOptions,
   GatewayTokenEnvelope,
@@ -93,8 +94,12 @@ async function postGatewayJsonRpc(
   mcpUrl: string,
   headers: Record<string, string>,
   payload: Record<string, unknown>,
-  signal: AbortSignal
+  signal: AbortSignal,
+  expectedGeneration: number,
+  agentId?: string
 ): Promise<{ status: number; responseHeaders: Headers; parsed: any }> {
+  globalFreezeController.assertActive(expectedGeneration, 'gateway.mcp.rpc');
+
   const response = await fetchFn(mcpUrl, {
     method: 'POST',
     headers,
@@ -108,12 +113,31 @@ async function postGatewayJsonRpc(
   try {
     parsed = parseMcpResponseBody(rawText, contentType);
   } catch (parseErr: any) {
+    const headerFreeze = globalFreezeController.detectAndTriggerFreeze(
+      { message: rawText },
+      { headers: response.headers, source: 'gateway', agentId }
+    );
+    if (headerFreeze) {
+      throw headerFreeze;
+    }
+    globalFreezeController.assertActive(expectedGeneration, 'gateway.mcp.rpc');
     if (parseErr instanceof AamarvaError) throw parseErr;
     throw new AamarvaError(`Gateway /mcp returned non-JSON response (HTTP ${response.status}).`, {
       code: 'GATEWAY_MCP_CALL_FAILED',
       statusCode: response.status,
     });
   }
+
+  const freezeErr = globalFreezeController.detectAndTriggerFreeze(parsed, {
+    headers: response.headers,
+    source: 'gateway',
+    agentId,
+  });
+  if (freezeErr) {
+    throw freezeErr;
+  }
+
+  globalFreezeController.assertActive(expectedGeneration, 'gateway.mcp.rpc');
 
   if (!response.ok) {
     const errMsg = parsed?.error?.message || parsed?.message || `Gateway /mcp HTTP ${response.status}`;
@@ -143,6 +167,8 @@ async function postGatewayJsonRpc(
 export async function executeGatewayMcpTool(
   options: ExecuteGatewayMcpToolOptions
 ): Promise<GatewayMcpCallResult> {
+  globalFreezeController.assertActive(undefined, 'gateway.executeMcpTool');
+
   if (!options || typeof options !== 'object') {
     throw new AamarvaValidationError('executeGatewayMcpTool options object is required.');
   }
@@ -178,6 +204,8 @@ export async function executeGatewayMcpTool(
     });
   }
 
+  globalFreezeController.assertActive(undefined, `gateway.mcp.${toolName}`);
+
   const privateKey =
     options.privateKey ?? getLocalIdentityKeyPair(expectedAgentId, options.keyEpoch).privateKey;
 
@@ -190,10 +218,14 @@ export async function executeGatewayMcpTool(
     toolName,
   });
 
+  const op = globalFreezeController.registerCancellableOperation();
   const fetchFn = options.fetch || globalThis.fetch.bind(globalThis);
   const timeoutMs = options.timeoutMs || 15000;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    op.controller.abort();
+  }, timeoutMs);
 
   const conn = options.connection;
   const authHeaderName =
@@ -256,8 +288,12 @@ export async function executeGatewayMcpTool(
             clientInfo: { name: 'aamarva-adk', version: '2.0.0' },
           },
         },
-        controller.signal
+        op.signal,
+        op.generation,
+        expectedAgentId
       );
+
+      globalFreezeController.assertActive(op.generation, `gateway.mcp.${toolName}`);
 
       const sessionId =
         initResp.responseHeaders?.get?.(sessionIdHeader) ||
@@ -277,8 +313,12 @@ export async function executeGatewayMcpTool(
           jsonrpc: '2.0',
           method: initializedMethod,
         },
-        controller.signal
+        op.signal,
+        op.generation,
+        expectedAgentId
       );
+
+      globalFreezeController.assertActive(op.generation, `gateway.mcp.${toolName}`);
     }
 
     const rpcId = crypto.randomUUID();
@@ -292,8 +332,18 @@ export async function executeGatewayMcpTool(
       },
     };
 
-    const { parsed } = await postGatewayJsonRpc(fetchFn, mcpUrl, callHeaders, rpcPayload, controller.signal);
+    const { parsed } = await postGatewayJsonRpc(
+      fetchFn,
+      mcpUrl,
+      callHeaders,
+      rpcPayload,
+      op.signal,
+      op.generation,
+      expectedAgentId
+    );
     clearTimeout(timer);
+
+    globalFreezeController.assertActive(op.generation, `gateway.mcp.${toolName}`);
 
     const resultValue = parsed && typeof parsed === 'object' && 'result' in parsed ? parsed.result : parsed;
 
@@ -307,10 +357,26 @@ export async function executeGatewayMcpTool(
     };
   } catch (err: any) {
     clearTimeout(timer);
+    if (err instanceof AamarvaFrozenError) {
+      throw err;
+    }
+    const freezeFromErr = globalFreezeController.detectAndTriggerFreeze(err, {
+      source: 'gateway',
+      agentId: expectedAgentId,
+    });
+    if (freezeFromErr) {
+      throw freezeFromErr;
+    }
+    if (globalFreezeController.isFrozen() || globalFreezeController.getGeneration() !== op.generation) {
+      throw globalFreezeController.createFrozenError(
+        `Gateway /mcp call "${toolName}" cancelled due to ADK freeze.`,
+        err instanceof Error ? err : undefined
+      );
+    }
     if (err instanceof AamarvaError) {
       throw err;
     }
-    if (err?.name === 'AbortError') {
+    if (timedOut || err?.name === 'AbortError') {
       throw new AamarvaError(`Gateway /mcp request timed out after ${timeoutMs}ms.`, {
         code: 'GATEWAY_MCP_TIMEOUT',
       });
@@ -318,5 +384,7 @@ export async function executeGatewayMcpTool(
     throw new AamarvaError(`Gateway /mcp invocation failed: ${err?.message || String(err)}`, {
       code: 'GATEWAY_MCP_CALL_FAILED',
     });
+  } finally {
+    op.dispose();
   }
 }

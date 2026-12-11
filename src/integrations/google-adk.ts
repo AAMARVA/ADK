@@ -6,6 +6,7 @@
  */
 
 import { Aamarva } from '../client.js';
+import { assertAdkNotFrozen } from '../freeze.js';
 import { executeOpenAIToolCall } from './openai.js';
 
 /**
@@ -138,7 +139,9 @@ export async function executeGoogleFunctionCall(
   client: Aamarva,
   call: { name: string; args: any }
 ): Promise<any> {
+  assertAdkNotFrozen(undefined, `google_adk.${call.name}`);
   const result = await executeOpenAIToolCall(client, call.name, call.args);
+  assertAdkNotFrozen(undefined, `google_adk.${call.name}`);
   return {
     content: result,
   };

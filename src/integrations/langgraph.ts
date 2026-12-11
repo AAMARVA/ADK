@@ -5,6 +5,7 @@
  */
 
 import { Aamarva } from '../client.js';
+import { assertAdkNotFrozen } from '../freeze.js';
 import { getLangChainTools } from './langchain.js';
 
 /**
@@ -40,6 +41,7 @@ export async function executeAamarvaTool(
   name: string,
   args: any
 ): Promise<string> {
+  assertAdkNotFrozen(undefined, `langgraph.${name}`);
   const tools = await getLangChainTools(client);
   const tool = tools.find((t) => t.name === name);
   if (!tool) {

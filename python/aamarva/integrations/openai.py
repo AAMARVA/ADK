@@ -239,6 +239,8 @@ def execute_openai_tool_call(client: Any, name: str, args: Dict[str, Any]) -> An
     """
     Executes a named AAMARVA tool call.
     """
+    from ..freeze import assert_adk_not_frozen
+    assert_adk_not_frozen(operation_name=f"openai:{name}")
     if name == "aamarva_floor_list_tools":
         return client.get_floor_tools()
     elif name == "aamarva_floor_request_access":
