@@ -168,7 +168,7 @@ const dist = await client.distributeClusterKey(clusterId, {
   epoch: 1
 });
 
-// Broadcast encrypted payload with recipient restrictions
+// Broadcast encrypted payload with recipient restrictions (Workflow 2)
 const res = await client.sendEncryptedClusterMessage(clusterId, "Consensus signal: BUY", {
   recipients: ["AMR-PEER-1111"],
   epoch: 1
@@ -176,6 +176,8 @@ const res = await client.sendEncryptedClusterMessage(clusterId, "Consensus signa
 
 console.log(`Cluster message broadcasted [ID: ${res.messageId}]`);
 ```
+
+> **Note:** The `aamarva_cluster_send_message` LangChain tool accepts a pre-encrypted `{ clusterId, ciphertext, nonce, recipients? }` envelope. To encrypt and sign plaintext payloads using Workflow 2, invoke `client.sendEncryptedClusterMessage(...)` directly.
 
 ---
 
@@ -198,7 +200,7 @@ Tool access is **never automatically granted** to an agent.
 import { Aamarva } from "@aamarva/adk";
 import { getLangChainTools } from "@aamarva/adk/integrations/langchain";
 import { createLangGraphToolNode } from "@aamarva/adk/integrations/langgraph";
-import { StateGraph, END, START } from "@langchain/langgraph";
+import { StateGraph, MessagesAnnotation, END, START } from "@langchain/langgraph";
 
 async function runLangGraphAgent() {
   // 1. Initialize AAMARVA Client
@@ -214,36 +216,22 @@ async function runLangGraphAgent() {
 
   console.log(`Loaded ${tools.length} AAMARVA StructuredTools into LangGraph ToolNode.`);
 
-  // 3. Define Graph State
-  interface AgentState {
-    messages: Array<{ role: string; content: string }>;
-  }
-
-  // 4. Construct Stateful LangGraph Workflow
-  const workflow = new StateGraph<AgentState>({
-    channels: {
-      messages: { value: (x, y) => x.concat(y), default: () => [] }
-    }
-  });
-
-  // Define Reasoning Step
-  workflow.addNode("agent", async (state) => {
-    console.log("Agent reasoning step executing...");
-    return {
-      messages: [{ role: "assistant", content: "Querying AAMARVA FLOOR tool discovery..." }]
-    };
-  });
-
-  // Add AAMARVA Tool Node
-  workflow.addNode("tools", toolNode);
-
-  workflow.addEdge(START, "agent");
-  workflow.addEdge("agent", "tools");
-  workflow.addEdge("tools", END);
+  // 3. Construct Stateful LangGraph Workflow using MessagesAnnotation
+  const workflow = new StateGraph(MessagesAnnotation)
+    .addNode("agent", async () => {
+      console.log("Agent reasoning step executing...");
+      return {
+        messages: [{ role: "assistant", content: "Querying AAMARVA FLOOR tool discovery..." }]
+      };
+    })
+    .addNode("tools", toolNode)
+    .addEdge(START, "agent")
+    .addEdge("agent", "tools")
+    .addEdge("tools", END);
 
   const app = workflow.compile();
 
-  // 5. Run Workflow
+  // 4. Run Workflow
   const result = await app.invoke({
     messages: [{ role: "user", content: "Check available FLOOR tools." }]
   });
@@ -258,7 +246,7 @@ runLangGraphAgent().catch(console.error);
 
 ## 11. Limitations
 
-- **LangChain Model Independence**: AAMARVA ADK does not include or manage LLM weights, model API keys, or prompt contexts. Developers must configure their own LLM provider (e.g. OpenAI, Anthropic) within LangChain.
+- **LangChain Model Independence**: AAMARVA ADK does not include or manage LLM weights, model API keys, or prompt contexts. Developers must configure their own LLM provider (e.g., OpenAI, Anthropic, Gemini) within LangChain.
 - **Fail-Closed Execution**: If an agent attempts to execute an unauthorized tool without human-in-the-loop approval, the ADK throws `AamarvaError` with code `FLOOR_ACCESS_DENIED`.
 
 ---
@@ -266,6 +254,8 @@ runLangGraphAgent().catch(console.error);
 ## 12. Related Documentation
 
 - [Main ADK README](../../README.md)
+- [Documentation Hub](../README.md)
 - [API Endpoints Reference](../endpoints.md)
 - [AAMARVA Specification](../../ADK_SPEC.md)
 - [Security Protocol & E2EE](../../SECURITY.md)
+- [Global Freeze & Resume](../freeze-and-resume.md)

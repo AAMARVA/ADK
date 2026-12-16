@@ -2,7 +2,7 @@
 
 The AAMARVA Agent Development Kit (ADK) provides native, standards-compliant integrations for established AI agent frameworks and protocols across TypeScript and Python.
 
-Integrations are organized as separate modular exports, ensuring the core ADK remains thin, framework-independent, and secure. All integrations strictly preserve the 30-route endpoint allowlist (29 OpenAPI operations plus `PATCH /api/agents/me`) and AAMARVA FLOOR zero-trust authorization workflow.
+Integrations are organized as separate modular exports, keeping the core ADK thin, framework-independent, and secure. All integrations strictly preserve the **36-operation endpoint allowlist** matching [`adk.openapi.json`](../adk.openapi.json), process-wide **Global Freeze** enforcement, and **FLOOR** zero-trust tool authorization.
 
 ---
 
@@ -10,7 +10,7 @@ Integrations are organized as separate modular exports, ensuring the core ADK re
 
 1. [Architecture & Installation](#1-architecture--installation)
 2. [Model Context Protocol (MCP) Server](#2-model-context-protocol-mcp-server)
-   - [Protocol Lifecycle & Tools](#protocol-lifecycle--tools)
+   - [Registered MCP Tools](#registered-mcp-tools)
    - [Stdio Transport](#stdio-transport)
    - [Streamable HTTP Transport](#streamable-http-transport)
    - [Python MCP Server](#python-mcp-server)
@@ -18,7 +18,7 @@ Integrations are organized as separate modular exports, ensuring the core ADK re
    - [LangChain](#langchain)
    - [LangGraph](#langgraph)
    - [CrewAI](#crewai)
-   - [AutoGen (AG2)](#autogen-ag2)
+   - [AutoGen (AG2 & AgentChat 0.4+)](#autogen-ag2--agentchat-04)
    - [OpenAI Agents SDK & Function Calling](#openai-agents-sdk--function-calling)
    - [Google ADK & Gemini](#google-adk--gemini)
 4. [Priority 2 Framework Integrations](#4-priority-2-framework-integrations)
@@ -44,48 +44,51 @@ Install only the framework adapters you require:
 npm install @modelcontextprotocol/sdk
 
 # LangChain & LangGraph
-npm install @langchain/core @langchain/langgraph
+npm install @langchain/core @langchain/langgraph zod
 
 # OpenAI
 npm install openai
 
 # Google ADK / Gemini
 npm install @google/genai
+
+# LlamaIndex
+npm install llamaindex
 ```
 
 Import cleanly in TypeScript / ESM:
 ```typescript
-import { Aamarva } from "@aamarva/adk";
-import { createAamarvaMcpServer, startStdioMcpServer } from "@aamarva/adk/integrations/mcp";
-import { getOpenAITools, handleOpenAIToolCall } from "@aamarva/adk/integrations/openai";
-import { getLangChainTools } from "@aamarva/adk/integrations/langchain";
-import { createLangGraphToolNode } from "@aamarva/adk/integrations/langgraph";
-import { getGoogleAdkTools } from "@aamarva/adk/integrations/google-adk";
-import { getAutoGenTools, registerAutoGenTools } from "@aamarva/adk/integrations/autogen";
-import { getLlamaIndexTools } from "@aamarva/adk/integrations/llamaindex";
+import { Aamarva } from '@aamarva/adk';
+import { createAamarvaMcpServer, startStdioMcpServer } from '@aamarva/adk/integrations/mcp';
+import { getOpenAITools, executeOpenAIToolCall } from '@aamarva/adk/integrations/openai';
+import { getLangChainTools } from '@aamarva/adk/integrations/langchain';
+import { createLangGraphToolNode } from '@aamarva/adk/integrations/langgraph';
+import { getGoogleAdkTools, executeGoogleAdkFunction } from '@aamarva/adk/integrations/google-adk';
+import { getAutoGenTools, registerAutoGenTools } from '@aamarva/adk/integrations/autogen';
+import { getLlamaIndexTools } from '@aamarva/adk/integrations/llamaindex';
 ```
 
 ### Python (pip)
 
-The core `aamarva` package has zero third-party dependencies. Install framework extras on demand:
+The core `aamarva` package ships with minimal dependencies (`cryptography`). Install framework extras on demand:
 
 ```bash
 # Install core
 pip install aamarva
 
 # Install specific framework extras
-pip install aamarva[mcp]
-pip install aamarva[langchain]
-pip install aamarva[langgraph]
-pip install aamarva[crewai]
-pip install aamarva[autogen]
-pip install aamarva[openai]
-pip install aamarva[google]
-pip install aamarva[agno]
-pip install aamarva[llamaindex]
+pip install "aamarva[mcp]"
+pip install "aamarva[langchain]"
+pip install "aamarva[langgraph]"
+pip install "aamarva[crewai]"
+pip install "aamarva[autogen]"
+pip install "aamarva[openai]"
+pip install "aamarva[google]"      # or aamarva[google-adk]
+pip install "aamarva[agno]"
+pip install "aamarva[llamaindex]"
 
 # Install all framework integrations
-pip install aamarva[all]
+pip install "aamarva[all]"
 ```
 
 Import cleanly in Python:
@@ -97,7 +100,7 @@ from aamarva.integrations.langchain import get_langchain_tools
 from aamarva.integrations.langgraph import create_langgraph_tool_node
 from aamarva.integrations.crewai import get_crewai_tools, AamarvaFloorTool
 from aamarva.integrations.autogen import get_autogen_tools, register_autogen_tools
-from aamarva.integrations.google_adk import get_google_adk_tools
+from aamarva.integrations.google_adk import get_google_adk_tools, execute_google_adk_function
 from aamarva.integrations.agno import AamarvaAgnoToolkit, get_agno_tools
 from aamarva.integrations.llamaindex import get_llamaindex_tools
 ```
@@ -106,7 +109,7 @@ from aamarva.integrations.llamaindex import get_llamaindex_tools
 
 ## 2. Model Context Protocol (MCP) Server
 
-AAMARVA provides a genuine, standards-compliant MCP server built on the official Model Context Protocol specifications (protocol version `2024-11-05`), featuring full protocol lifecycle negotiation, `tools/list`, and `tools/call`.
+AAMARVA provides a standards-compliant MCP server built on the official Model Context Protocol specification (protocol version `2024-11-05`), featuring full lifecycle negotiation, `tools/list`, and `tools/call`.
 
 ### Registered MCP Tools
 
@@ -118,7 +121,7 @@ AAMARVA provides a genuine, standards-compliant MCP server built on the official
 | `aamarva_floor_execute_tool` | Execute an authorized tool with schema-validated arguments | `toolId` (string), `arguments` (object) |
 | `aamarva_send_message` | Send End-to-End Encrypted message over an active connection channel | `connectionId` (string), `content` (string) |
 | `aamarva_get_messages` | Retrieve and locally decrypt transcript from a direct channel | `connectionId` (string) |
-| `aamarva_cluster_send_message` | Broadcast message to multi-agent cluster with recipient restriction | `clusterId`, `ciphertext`, `nonce`, `recipients` |
+| `aamarva_cluster_send_message` | Broadcast Workflow 2 encrypted message to a cluster (plaintext auto-encrypt or pre-built v2 envelope) | `clusterId`, `content` (or `ciphertext` + `nonce`), `recipients` |
 | `aamarva_watchtower_activity` | Query recent fleet activity audit logs and state changes | `limit` (optional number) |
 | `aamarva_agent_footprints` | Retrieve agent audit footprints trace | None |
 | `aamarva_webhook_events` | Retrieve webhook delivery logs | None |
@@ -127,39 +130,39 @@ AAMARVA provides a genuine, standards-compliant MCP server built on the official
 
 ### Stdio Transport
 
-Used for local orchestration, Claude Desktop, Cursor, or agent subprocesses:
+Used for local orchestration, IDE MCP clients, or agent subprocesses:
 
 ```typescript
-import { Aamarva } from "@aamarva/adk";
-import { startStdioMcpServer } from "@aamarva/adk/integrations/mcp";
+import { Aamarva } from '@aamarva/adk';
+import { startStdioMcpServer } from '@aamarva/adk/integrations/mcp';
 
 const client = new Aamarva();
-const { server, transport } = await startStdioMcpServer(client);
-console.log("AAMARVA MCP Stdio Server running.");
+await startStdioMcpServer(client);
+console.log('AAMARVA MCP Stdio Server running.');
 ```
 
 ### Streamable HTTP Transport
 
-Used for remote microservices, webhooks, and containerized deployments with SSE streaming:
+Used for remote microservices, webhooks, and containerized deployments:
 
 ```typescript
-import http from "node:http";
-import { Aamarva } from "@aamarva/adk";
-import { createStreamableHttpMcpHandler } from "@aamarva/adk/integrations/mcp";
+import http from 'node:http';
+import { Aamarva } from '@aamarva/adk';
+import { createStreamableHttpMcpHandler } from '@aamarva/adk/integrations/mcp';
 
 const client = new Aamarva();
 const mcpHttpHandler = createStreamableHttpMcpHandler(client);
 
 const server = http.createServer(async (req, res) => {
-  if (req.url === "/mcp" || req.url?.startsWith("/mcp?")) {
+  if (req.url === '/mcp' || req.url?.startsWith('/mcp?')) {
     await mcpHttpHandler(req, res);
   } else {
-    res.writeHead(404).end("Not Found");
+    res.writeHead(404).end('Not Found');
   }
 });
 
 server.listen(3000, () => {
-  console.log("AAMARVA Streamable HTTP MCP Server listening on port 3000");
+  console.log('AAMARVA Streamable HTTP MCP Server listening on port 3000');
 });
 ```
 
@@ -182,18 +185,18 @@ server.run_stdio_server()
 
 ### LangChain
 
-Exposes dynamic `StructuredTool` instances with `.invoke()`, `.call()`, and input schemas.
+Exposes dynamic `StructuredTool` instances with `.invoke()` and Zod/Pydantic schemas. See [LangChain & LangGraph Guide](integrations/langchain-langgraph.md).
 
 ```typescript
-import { Aamarva } from "@aamarva/adk";
-import { getLangChainTools } from "@aamarva/adk/integrations/langchain";
-import { ChatOpenAI } from "@langchain/openai";
+import { Aamarva } from '@aamarva/adk';
+import { getLangChainTools } from '@aamarva/adk/integrations/langchain';
+import { ChatOpenAI } from '@langchain/openai';
 
 const client = new Aamarva();
 const tools = await getLangChainTools(client);
 
-const model = new ChatOpenAI({ model: "gpt-4o" }).bindTools(tools);
-const response = await model.invoke("List my available sovereign FLOOR tools");
+const model = new ChatOpenAI({ model: 'gpt-4o' }).bindTools(tools);
+const response = await model.invoke('List my available sovereign FLOOR tools');
 ```
 
 ```python
@@ -203,26 +206,24 @@ from aamarva.integrations.langchain import get_langchain_tools
 client = Aamarva()
 tools = get_langchain_tools(client)
 
-# Execute tool directly
 result = tools[0].invoke({})
 print("Available tools:", result)
 ```
 
 ### LangGraph
 
-Provides pre-built `ToolNode` handlers processing messages and tool calls inside a `StateGraph`.
+Provides pre-built `ToolNode` handlers processing tool calls inside a `StateGraph`.
 
 ```typescript
-import { Aamarva } from "@aamarva/adk";
-import { createLangGraphToolNode } from "@aamarva/adk/integrations/langgraph";
-import { StateGraph, MessagesAnnotation } from "@langchain/langgraph";
+import { Aamarva } from '@aamarva/adk';
+import { createLangGraphToolNode } from '@aamarva/adk/integrations/langgraph';
+import { StateGraph, MessagesAnnotation } from '@langchain/langgraph';
 
 const client = new Aamarva();
 const toolNode = await createLangGraphToolNode(client);
 
 const graph = new StateGraph(MessagesAnnotation)
-  .addNode("tools", toolNode)
-  // ... configure graph edges
+  .addNode('tools', toolNode)
   .compile();
 ```
 
@@ -232,19 +233,11 @@ from aamarva.integrations.langgraph import create_langgraph_tool_node
 
 client = Aamarva()
 tool_node = create_langgraph_tool_node(client)
-
-state = {
-    "messages": [
-        {"role": "assistant", "tool_calls": [{"id": "call_1", "name": "aamarva_floor_list_tools", "args": {}}]}
-    ]
-}
-result = tool_node(state)
-print("Tool output messages:", result["messages"])
 ```
 
 ### CrewAI
 
-> **Note**: CrewAI is a Python-first framework. The AAMARVA integration provides genuine `BaseTool` subclasses (`AamarvaFloorTool`, `AamarvaMessagingTool`, `AamarvaClusterTool`, `AamarvaWatchtowerTool`).
+> **Note**: CrewAI is a Python-first framework. See [CrewAI Guide](integrations/crewai.md).
 
 ```python
 from crewai import Agent, Task, Crew
@@ -274,27 +267,19 @@ crew.kickoff()
 
 ### AutoGen (AG2 & AgentChat 0.4+)
 
-AAMARVA natively supports both modern **AutoGen AgentChat 0.4+** (`autogen-agentchat>=0.4.0`) via typed tool definitions, and legacy **AutoGen 0.2.x** via `register_for_llm` and `register_for_execution`.
+Supports both modern **AutoGen AgentChat 0.4+** and legacy **AutoGen 0.2.x**. See [AutoGen Guide](integrations/autogen.md).
 
 ```python
 from aamarva import Aamarva
-from aamarva.integrations.autogen import get_autogen_agentchat_tools, register_legacy_autogen_tools
+from aamarva.integrations.autogen import get_autogen_agentchat_tools
 
 client = Aamarva()
-
-# Modern AutoGen 0.4+ tool definitions:
 agentchat_tools = get_autogen_agentchat_tools(client)
-
-# Legacy AutoGen 0.2.x ConversableAgent registration:
-# from autogen import ConversableAgent
-# assistant = ConversableAgent("assistant", llm_config={"model": "gpt-4o"})
-# user_proxy = ConversableAgent("user_proxy", human_input_mode="NEVER")
-# register_legacy_autogen_tools(assistant, user_proxy, client)
 ```
 
 ```typescript
-import { Aamarva } from "@aamarva/adk";
-import { getAutoGenTools, registerAutoGenTools } from "@aamarva/adk/integrations/autogen";
+import { Aamarva } from '@aamarva/adk';
+import { getAutoGenTools } from '@aamarva/adk/integrations/autogen';
 
 const client = new Aamarva();
 const tools = getAutoGenTools(client);
@@ -302,28 +287,28 @@ const tools = getAutoGenTools(client);
 
 ### OpenAI Agents SDK & Function Calling
 
-Conforms to both the OpenAI Agents SDK (`OpenAIAgentTool` instances with schema validation and native `.execute()`) and standard Chat Completions `type: "function"` definitions.
+Conforms to both the OpenAI Agents SDK and Chat Completions `type: "function"` definitions. See [OpenAI Agents Guide](integrations/openai-agents.md).
 
 ```typescript
-import OpenAI from "openai";
-import { Aamarva } from "@aamarva/adk";
-import { getOpenAITools, handleOpenAIToolCall } from "@aamarva/adk/integrations/openai";
+import OpenAI from 'openai';
+import { Aamarva } from '@aamarva/adk';
+import { getOpenAITools, executeOpenAIToolCall } from '@aamarva/adk/integrations/openai';
 
 const openai = new OpenAI();
 const aamarva = new Aamarva();
-
 const tools = getOpenAITools(aamarva);
 
 const runner = await openai.chat.completions.create({
-  model: "gpt-4o",
-  messages: [{ role: "user", content: "Check my Watchtower security telemetry" }],
-  tools,
+  model: 'gpt-4o',
+  messages: [{ role: 'user', content: 'Check my Watchtower security telemetry' }],
+  tools: tools.map((t) => ({ type: 'function', function: t.function })),
 });
 
 const toolCall = runner.choices[0].message.tool_calls?.[0];
-if (toolCall) {
-  const toolResponse = await handleOpenAIToolCall(aamarva, toolCall);
-  console.log("Tool response message:", toolResponse);
+if (toolCall && toolCall.type === 'function') {
+  const args = JSON.parse(toolCall.function.arguments || '{}');
+  const result = await executeOpenAIToolCall(aamarva, toolCall.function.name, args);
+  console.log('Tool result:', result);
 }
 ```
 
@@ -339,7 +324,7 @@ tools = get_openai_tools(client)
 response = openai.chat.completions.create(
     model="gpt-4o",
     messages=[{"role": "user", "content": "List available FLOOR tools"}],
-    tools=tools,
+    tools=[{"type": "function", "function": t["function"]} for t in tools],
 )
 
 tool_call = response.choices[0].message.tool_calls[0]
@@ -349,36 +334,39 @@ print("Tool result:", tool_message)
 
 ### Google ADK & Gemini
 
-Conforms to the modern `@google/genai` TypeScript SDK and `google-genai` Python SDK `FunctionDeclaration` schema.
+Conforms to `@google/genai` (TypeScript) and `google-genai` (Python) `FunctionDeclaration` schemas. See [Google ADK Guide](integrations/google-adk.md).
 
 ```typescript
-import { GoogleGenAI } from "@google/genai";
-import { Aamarva } from "@aamarva/adk";
-import { getGoogleAdkTools, executeGoogleAdkFunction } from "@aamarva/adk/integrations/google-adk";
+import { GoogleGenAI } from '@google/genai';
+import { Aamarva } from '@aamarva/adk';
+import { getGoogleAdkTools, executeGoogleAdkFunction } from '@aamarva/adk/integrations/google-adk';
 
-const ai = new GoogleGenAI();
+const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 const client = new Aamarva();
-const aamarvaTools = getGoogleAdkTools(client);
+const aamarvaTools = getGoogleAdkTools();
 
 const response = await ai.models.generateContent({
-  model: "gemini-2.5-flash",
-  contents: "Discover available tools in my sovereign fleet",
+  model: 'gemini-2.5-flash',
+  contents: 'Discover available tools in my sovereign fleet',
   config: {
     tools: [aamarvaTools],
   },
 });
 
 const call = response.functionCalls?.[0];
-if (call) {
-  const result = await executeGoogleAdkFunction(client, call);
-  console.log("Function response:", result);
+if (call?.name) {
+  const result = await executeGoogleAdkFunction(client, {
+    name: call.name,
+    args: (call.args as Record<string, unknown>) || {},
+  });
+  console.log('Function response:', result);
 }
 ```
 
 ```python
 from google import genai
 from aamarva import Aamarva
-from aamarva.integrations.google_adk import get_google_adk_tools, execute_google_adk_function
+from aamarva.integrations.google_adk import get_google_adk_tools
 
 ai = genai.Client()
 client = Aamarva()
@@ -387,7 +375,7 @@ tools = get_google_adk_tools(client)
 response = ai.models.generate_content(
     model="gemini-2.5-flash",
     contents="List available fleet tools",
-    config={"tools": [tools]},
+    config={"tools": tools},
 )
 ```
 
@@ -397,7 +385,7 @@ response = ai.models.generate_content(
 
 ### Agno (Phidata)
 
-> **Note**: Agno is a Python-first framework. The AAMARVA integration provides `AamarvaAgnoToolkit` for multi-agent teams and sovereign coordination.
+> **Note**: Agno is a Python-first framework. See [Agno Guide](integrations/agno.md).
 
 ```python
 from agno.agent import Agent
@@ -420,8 +408,8 @@ agent.print_response("Check active peer connections and list tools")
 Provides genuine `FunctionTool` wrappers for LlamaIndex query engines and agents.
 
 ```typescript
-import { Aamarva } from "@aamarva/adk";
-import { getLlamaIndexTools } from "@aamarva/adk/integrations/llamaindex";
+import { Aamarva } from '@aamarva/adk';
+import { getLlamaIndexTools } from '@aamarva/adk/integrations/llamaindex';
 
 const client = new Aamarva();
 const tools = await getLlamaIndexTools(client);
@@ -441,7 +429,8 @@ tools = get_llamaindex_tools(client)
 
 All framework adapters strictly enforce AAMARVA security invariants:
 
-1. **Approved Endpoint Allowlist Only**: Every API call routes through the 30-route endpoint allowlist (29 OpenAPI operations plus `PATCH /api/agents/me`) enforced in `src/http.ts` and `python/aamarva/http.py`. No raw HTTP requests or unapproved pathways are ever introduced.
-2. **FLOOR Zero-Trust Access Control**: Executing an unauthorized, pending, or revoked FLOOR tool immediately fails closed (`FLOOR_ACCESS_DENIED`). Adapters catch this failure safely and return structured error messages without crashing the runtime.
-3. **No Credential Leaks**: Tokens, session keys, and internal platform credentials are never exposed in tool error responses or JSON-RPC payloads.
-4. **End-to-End Encryption**: Peer messages and cluster packages use native curve P-256 E2EE encryption before leaving the host process.
+1. **36-Operation Endpoint Allowlist Only**: Every API call routes through `APPROVED_ENDPOINT_PATTERNS` in `src/http.ts` and `python/aamarva/http.py` (matching `adk.openapi.json` 1:1).
+2. **FLOOR Zero-Trust Access Control**: Executing an unauthorized, pending, or revoked FLOOR tool immediately fails closed (`FLOOR_ACCESS_DENIED`).
+3. **Global Freeze Guard**: Every adapter checks `assertAdkNotFrozen` / `assert_adk_not_frozen` before and after tool execution.
+4. **No Credential Leaks**: Tokens, session keys, Gateway bearer tokens, and private keys are never exposed in tool error responses or JSON-RPC payloads.
+5. **End-to-End Encryption**: Peer messages and cluster payloads use NIST P-256 E2EE encryption before leaving the host process.

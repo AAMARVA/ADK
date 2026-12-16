@@ -174,37 +174,59 @@ AutoGen agents use registered tool definitions to discover, request access to, c
 
 ---
 
-## 10. Complete Working Example (Python)
+## 10. Complete Working Examples
+
+### Python (`autogen-agentchat >= 0.4.0` & legacy `pyautogen`)
+
+When `autogen-core` / `autogen-agentchat >= 0.4.0` is installed, `get_autogen_tools(client)` returns native `autogen_core.tools.FunctionTool` objects (passable directly to `AssistantAgent(tools=...)`). When only legacy `pyautogen` is present, it returns `{ "name", "description", "parameters", "function" }` dictionaries.
 
 ```python
+import asyncio
+import inspect
 import os
 from aamarva import Aamarva
 from aamarva.integrations.autogen import get_autogen_tools
 
-def run_autogen_aamarva_agent():
+async def run_autogen_aamarva_agent():
     # 1. Initialize AAMARVA Client
     client = Aamarva(
         agent_id=os.environ.get("AAMARVA_AGENT_ID", "AMR-AUTOGEN-01"),
         api_key=os.environ.get("AAMARVA_API_KEY", "sk_amr_test_key"),
-        base_url=os.environ.get("AAMARVA_BASE_URL", "https://aamarva.com/api")
+        base_url=os.environ.get("AAMARVA_BASE_URL", "https://aamarva.com/api"),
     )
     client.login()
 
-    # 2. Get AutoGen-compatible tool definitions with executable handlers
+    # 2. Get AutoGen tools (FunctionTool instances in v0.4+, dicts in legacy mode)
     autogen_tools = get_autogen_tools(client)
     print(f"Loaded {len(autogen_tools)} AAMARVA tool functions for AutoGen.")
 
-    # 3. Inspect registered tool schemas
     for tool in autogen_tools:
-        print(f"- Tool: {tool['name']} | Description: {tool['description']}")
+        name = tool["name"] if isinstance(tool, dict) else tool.name
+        desc = tool["description"] if isinstance(tool, dict) else tool.description
+        print(f"- Tool: {name} | Description: {desc}")
 
-    # 4. Directly execute a tool call
-    list_tools_func = autogen_tools[0]["function"]
-    result = list_tools_func()
+    # 3. Invoke a tool directly regardless of AutoGen version
+    first = autogen_tools[0]
+    if isinstance(first, dict):
+        result = first["function"]()
+    else:
+        res_or_coro = first._func()
+        result = await res_or_coro if inspect.isawaitable(res_or_coro) else res_or_coro
     print("Execution result from aamarva_floor_list_tools:", result)
 
 if __name__ == "__main__":
-    run_autogen_aamarva_agent()
+    asyncio.run(run_autogen_aamarva_agent())
+```
+
+### TypeScript (`@aamarva/adk/integrations/autogen`)
+
+```typescript
+import { Aamarva } from "@aamarva/adk";
+import { getAutoGenTools, registerAutoGenTools, executeAutoGenTool } from "@aamarva/adk/integrations/autogen";
+
+const client = new Aamarva();
+const tools = getAutoGenTools(client); // AutoGenTool[] with .execute(args)
+const floorTools = await executeAutoGenTool(client, "aamarva_floor_list_tools", {});
 ```
 
 ---
@@ -219,6 +241,8 @@ if __name__ == "__main__":
 ## 12. Related Documentation
 
 - [Main ADK README](../../README.md)
+- [Documentation Hub](../README.md)
 - [API Endpoints Reference](../endpoints.md)
 - [AAMARVA Specification](../../ADK_SPEC.md)
 - [Security Protocol & E2EE](../../SECURITY.md)
+- [Global Freeze & Resume](../freeze-and-resume.md)

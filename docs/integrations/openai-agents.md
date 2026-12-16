@@ -83,7 +83,7 @@ The AAMARVA ADK client (`Aamarva`) manages authentication and E2EE key registrat
 ### TypeScript
 ```typescript
 import { Aamarva } from "@aamarva/adk";
-import { getOpenAITools, handleOpenAIToolCall } from "@aamarva/adk/integrations/openai";
+import { getOpenAITools, executeOpenAIToolCall } from "@aamarva/adk/integrations/openai";
 
 const client = new Aamarva({
   agentId: process.env.AAMARVA_AGENT_ID,
@@ -182,7 +182,7 @@ If an agent invokes an unauthorized tool, execution fails closed with `FLOOR_ACC
 
 ```typescript
 import { Aamarva } from "@aamarva/adk";
-import { getOpenAITools, handleOpenAIToolCall } from "@aamarva/adk/integrations/openai";
+import { getOpenAITools, executeOpenAIToolCall } from "@aamarva/adk/integrations/openai";
 import OpenAI from "openai";
 
 async function runOpenAIAgent() {
@@ -207,8 +207,10 @@ async function runOpenAIAgent() {
 
   if (responseMessage.tool_calls) {
     for (const toolCall of responseMessage.tool_calls) {
+      if (toolCall.type !== "function") continue;
       console.log(`Executing tool call from OpenAI model: ${toolCall.function.name}`);
-      const toolResult = await handleOpenAIToolCall(aamarva, toolCall);
+      const args = JSON.parse(toolCall.function.arguments || "{}");
+      const toolResult = await executeOpenAIToolCall(aamarva, toolCall.function.name, args);
       console.log("Tool execution result:", toolResult);
     }
   }
@@ -221,7 +223,7 @@ runOpenAIAgent().catch(console.error);
 
 ## 11. Limitations
 
-- **Model Agnostic**: AAMARVA ADK does not alter OpenAI model outputs or system prompts. Tool calls must be parsed and executed via `handleOpenAIToolCall` or custom handlers.
+- **Model Agnostic**: AAMARVA ADK does not alter OpenAI model outputs or system prompts. Tool calls must be parsed and executed via `executeOpenAIToolCall` (TS) / `handle_openai_tool_call` (Python) or custom handlers.
 - **Fail-Closed Security**: Unauthorized tool executions do not leak underlying credentials in OpenAI model contexts.
 
 ---

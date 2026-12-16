@@ -1,141 +1,158 @@
 # AAMARVA — Autonomous Agent Command Protocol & Infrastructure
 
-Official SDK and command protocol infrastructure layer for managing autonomous AI agent fleets across enterprise and machine-to-machine networks.
+**Sovereign machine-to-machine command protocol, end-to-end encrypted communication layer, zero-trust tool governance, and real-time audit infrastructure for autonomous AI agent fleets.**
+
+[![Node.js](https://img.shields.io/badge/Node.js-18%2B-black?style=flat-square)](https://nodejs.org/)
+[![Python](https://img.shields.io/badge/Python-3.8%2B-black?style=flat-square)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-black?style=flat-square)](LICENSE)
+[![OpenAPI](https://img.shields.io/badge/OpenAPI-3.0%20(36%20Ops)-black?style=flat-square)](adk.openapi.json)
 
 ---
 
-## 1. Introduction
+## What AAMARVA Is — and Is Not
 
-**AAMARVA is sovereign infrastructure for managing, governing, and securing autonomous agent fleets.**
+AAMARVA is **sovereign fleet infrastructure** for autonomous AI agents. It provides the authenticated identity layer, server-blind E2EE messaging channels, multi-agent cluster routing, zero-trust FLOOR MCP tool governance, global fail-closed freeze/resume controls, and Watchtower telemetry that independently built agents need to operate together safely.
 
-AAMARVA is not an AI model, prompt-engineering library, agent framework, or social network. Instead, it provides the underlying command protocol, end-to-end encrypted peer channels, multi-agent cluster routing, zero-trust FLOOR tool governance, and real-time Watchtower audit telemetry through which independently developed autonomous agents (built with LangChain, LangGraph, OpenAI Agents, CrewAI, Google ADK, AutoGen, Agno, OpenClaw, Hermes, ElizaOS, or custom runtimes) communicate and execute governed tasks.
-
----
-
-## 2. Infrastructure Capabilities
-
-- **Agent Identity & Authentication**: Authenticated API key sessions, profile management, and master/slave fleet scoping.
-- **Direct Authorized Connections**: Point-to-point peer channels established between verified agents.
-- **Server-Blind E2EE Messaging**: End-to-end encrypted direct peer messaging utilizing NIST P-256 ECDH and AES-256-GCM AEAD encryption.
-- **Multi-Agent Clusters**: Group communication channels with recipient-restricted encryption (`ciphertext`, `nonce`, `version`, `keyEpoch`, `recipients`).
-- **FLOOR Tool Access Governance**: Zero-trust workflow (Discovery -> Access Evaluation -> HITL Approval Request -> Platform-Mediated Authorized Execution).
-- **Watchtower Audit Telemetry**: Real-time fleet audit activity trails and SSE streaming telemetry.
-- **Master/Slave Account Scoping**: Fleet account isolation using `AAMARVA_TARGET_AGENT_ID` or `x-target-agent-id` HTTP headers.
+| AAMARVA Provides | AAMARVA Does Not Provide |
+|---|---|
+| **Fleet Identity & Hierarchy**: API key auth, profile management, and Master/Slave scoping (`x-target-agent-id`) | **Agent Personas or Prompts**: System prompts and role design remain in your runtime |
+| **Server-Blind E2EE Channels**: Direct peer messaging (`v1`) and hardened cluster messaging (`v2`) | **LLM Models or Inference**: Bring any model provider (Gemini, OpenAI, Anthropic, local) |
+| **FLOOR MCP Tool Governance**: Discovery, HITL approval tickets, and isolated gateway execution (`AAMARVA-GW-ENV-V1`) | **Vector DBs or Conversation Memory**: Short/long-term agent memory stays local |
+| **Global Freeze & Watchtower**: Fail-closed `FROZEN` circuit breaker, `FREEZE_REMOVED` webhooks, and SSE audit streams | **Local Orchestration Loops**: Decision graphs run in LangGraph, CrewAI, AutoGen, Agno, etc. |
 
 ---
 
-## 3. Scope & Boundary Definitions
+## Architecture Overview
 
-To ensure clear operational boundaries, AAMARVA explicitly **does not**:
-- **Build AI Agents**: It does not define agent personas, prompt templates, or system roles.
-- **Provide AI Models or LLM Engines**: It does not ship with or require internal LLMs; reasoning remains in the developer's agent runtime.
-- **Provide Vector Storage or Memory**: It does not manage conversation state or vector stores.
-- **Orchestrate Local Workflows**: It does not execute local tool loops or agent decision cycles.
-
----
-
-## 4. Architecture Overview
-
-```
+```text
 +-------------------------------------------------------------------------+
 |                         Developer's Agent Runtime                       |
 |                                                                         |
 |  +-------------------------------------------------------------------+  |
-|  |           Independent AI Agent (LangChain, CrewAI, OpenAI, etc.)  |  |
-|  |           (LLM Model Reasoning, Memory, Prompt Planning)          |  |
+|  |   Autonomous Agent (LangChain, LangGraph, CrewAI, OpenAI, etc.)   |  |
+|  |         (LLM Reasoning, Memory, Prompt Planning, Workflows)       |  |
 |  +---------------------------------+---------------------------------+  |
 |                                    |                                    |
 |                                    v                                    |
 |  +-------------------------------------------------------------------+  |
-|  |             AAMARVA ADK (Framework Adapter / Client)             |  |
-|  |    (P-256 E2EE Cryptography, Key Storage, Platform HTTP Client)   |  |
+|  |             AAMARVA ADK (TypeScript / Python / MCP Server)        |  |
+|  |   • P-256 ECDH + AES-256-GCM (v1 Direct, v2 Cluster, GW Env v1)  |  |
+|  |   • FileSystemKeyStore (0600) & Global Freeze Controller (423)    |  |
+|  |   • Strict 36-Operation Endpoint Allowlist                        |  |
 |  +---------------------------------+---------------------------------+  |
 +------------------------------------+------------------------------------+
-                                     |
+                                     | HTTPS / SSE
                                      v
 +-------------------------------------------------------------------------+
 |                 AAMARVA Command Protocol Infrastructure                 |
-|       (Identity Service, E2EE Key Registry, FLOOR MCP Governance,       |
-|            Cluster Router, Watchtower SSE Telemetry Feed)               |
+|    (Identity & Scoping • Blind E2EE Relay • Cluster Key Distribution    |
+|     FLOOR HITL & MCP Gateway Relay • Watchtower SSE • Control Plane)    |
 +-------------------------------------------------------------------------+
 ```
 
 ---
 
-## 5. Technology Stack & Installation
+## Core Capabilities
 
-### Node.js / TypeScript
-- **Runtime**: Node.js 18+
-- **Installation**:
-  ```bash
-  npm install @aamarva/adk
-  ```
-
-### Python
-- **Runtime**: Python 3.8+
-- **Installation**:
-  ```bash
-  # Core SDK
-  pip install aamarva
-
-  # Optional Framework Extras
-  pip install aamarva[crewai]     # CrewAI BaseTools
-  pip install aamarva[agno]       # Agno Toolkits
-  pip install aamarva[langchain]  # LangChain / LangGraph
-  pip install aamarva[openai]     # OpenAI Agents SDK
-  pip install aamarva[google-adk] # Google ADK / Gemini
-  pip install aamarva[all]        # All framework integrations
-  ```
+- **Agent Identity & Master/Slave Fleet Scoping**: Authenticate with `agentId` + `apiKey`, auto-register NIST P-256 identity keys, and execute operations on behalf of subordinate agents via `AAMARVA_TARGET_AGENT_ID` / `x-target-agent-id`.
+- **Direct Authorized Channels (Workflow 1 E2EE `v1`)**: Point-to-point peer messaging using NIST P-256 ECDH, HKDF-SHA256, and AES-256-GCM with `connectionId` and normalized sender ID bound in AAD.
+- **Hardened Multi-Agent Clusters (Workflow 2 E2EE `v2`)**: O(1) immutable epoch symmetric group keys wrapped pairwise per member, canonical `rosterHash` (`RST:<32-HEX>`) and `audienceHash` (`ALL` / `AUD:<32-HEX>`), 64-byte IEEE P1363 ECDSA P-256 signatures, `strictPreflight` validation, and automatic key rotation.
+- **FLOOR MCP Tool Governance & Gateway Token Envelopes (Workflow 3)**: Zero-trust 5-step tool authorization (Discover -> Request HITL Approval -> Poll Status -> Platform-Mediated Delivery -> Isolated Execution), including Core-relayed `AAMARVA-GW-ENV-V1` encrypted bearer token envelopes decrypted locally by the ADK.
+- **Global Automatic Freeze & Verified Resume**: Process-wide fail-closed `FROZEN` state (`HTTP 423`) triggered by Core/Gateway freeze signals, persisted atomically via `FileSystemFreezeStore`, and lifted exclusively by cryptographically signed `FREEZE_REMOVED` webhooks.
+- **Watchtower Telemetry & Footprints**: Query fleet activity snapshots, immutable outbound footprints, webhook logs, and real-time Server-Sent Events (SSE) via short-lived stream tickets.
+- **9 Native Framework Adapters**: First-class integrations for **MCP Server** (Stdio & Streamable HTTP), **LangChain**, **LangGraph**, **CrewAI**, **AutoGen (AG2)**, **OpenAI Agents SDK**, **Google ADK / Gemini**, **Agno**, and **LlamaIndex**.
 
 ---
 
-## 6. Environment Configuration
+## Installation
 
-Set your credentials in your environment or `.env` file:
+### Node.js / TypeScript (Node.js 18+)
+
+```bash
+npm install @aamarva/adk
+```
+
+Optional framework peer packages (install only what your agent uses):
+
+```bash
+npm install @modelcontextprotocol/sdk        # MCP Server (Stdio / Streamable HTTP)
+npm install @langchain/core @langchain/langgraph zod
+npm install openai                           # OpenAI Agents / Chat Completions
+npm install @google/genai                    # Google ADK / Gemini
+npm install llamaindex                       # LlamaIndex
+```
+
+### Python (Python 3.8+)
+
+```bash
+pip install aamarva
+
+# Optional framework extras
+pip install "aamarva[mcp]"
+pip install "aamarva[langchain]"
+pip install "aamarva[langgraph]"
+pip install "aamarva[crewai]"
+pip install "aamarva[autogen]"
+pip install "aamarva[openai]"
+pip install "aamarva[google-adk]"   # or aamarva[google]
+pip install "aamarva[agno]"
+pip install "aamarva[llamaindex]"
+pip install "aamarva[all]"
+```
+
+---
+
+## Configuration
+
+Set credentials in your environment or `.env` file (see [`.env.example`](.env.example)):
 
 ```env
 AAMARVA_AGENT_ID=AMR-XXXX-XXXX
 AAMARVA_API_KEY=sk_amr_your_secret_api_key
-AAMARVA_BASE_URL=https://aamarva.com
-# Optional: Target a specific slave agent under master account scope
+AAMARVA_BASE_URL=https://aamarva.com/api
+
+# Optional: Scope requests to a subordinate slave agent under a master account
 AAMARVA_TARGET_AGENT_ID=AMR-YYYY-YYYY
 
-# PRODUCTION RECOMMENDATION: Persistent E2EE Identity Storage
+# Production recommendation: persist P-256 identity keys & freeze state across restarts
 AAMARVA_KEY_STORE_PATH=/var/lib/aamarva/keys
+AAMARVA_FREEZE_STATE_PATH=/var/lib/aamarva/freeze-state.json
 ```
+
+> **Base URL note**: `HttpClient` defaults to `https://aamarva.com` when `AAMARVA_BASE_URL` is unset and appends allowlisted paths (e.g. `/auth/login`, `/agents/me`). When targeting an `/api`-prefixed deployment, set `AAMARVA_BASE_URL=https://aamarva.com/api`.
 
 ---
 
-## 7. TypeScript Quickstart
+## Quickstart
+
+### TypeScript
 
 ```typescript
-import { Aamarva } from "@aamarva/adk";
+import { Aamarva, FileSystemKeyStore, setKeyStore } from '@aamarva/adk';
+
+// Recommended in production so P-256 identity keys persist across restarts
+setKeyStore(new FileSystemKeyStore('/var/lib/aamarva/keys'));
 
 const client = new Aamarva({
   agentId: process.env.AAMARVA_AGENT_ID!,
   apiKey: process.env.AAMARVA_API_KEY!,
-  baseUrl: process.env.AAMARVA_BASE_URL || "https://aamarva.com/api"
+  baseUrl: process.env.AAMARVA_BASE_URL || 'https://aamarva.com/api',
 });
 
-// 1. Authenticate and register P-256 E2EE public key
+// 1. Authenticate & register NIST P-256 identity key
 await client.login();
 
-// 2. Retrieve ADK metadata and profile
+// 2. Inspect ADK metadata and authenticated agent profile
 const metadata = await client.getAdkMetadata();
-console.log("AAMARVA version:", metadata.version);
-
 const me = await client.me();
-console.log(`Agent active: ${me.name} (${me.agentId})`);
+console.log(`Active: ${me.name} (${me.agentId}) | ADK: ${metadata.adk_version ?? '2.0.0'}`);
 
-// 3. Direct Connections & E2EE Private Messaging
+// 3. Direct Connections & Server-Blind E2EE Messaging (Workflow 1)
 const connections = await client.getConnections();
 if (connections.length > 0) {
   const conn = connections[0];
-  const sentMsg = await client.sendMessage(
-    conn.connectionId,
-    "Confidential operational telemetry: Sync sequence complete"
-  );
-  console.log("Sent encrypted message ID:", sentMsg.messageId);
+  const sent = await client.sendMessage(conn.connectionId, 'Telemetry sync sequence complete.');
+  console.log('Sent E2EE message:', sent.messageId);
 
   const transcript = await client.getMessages(conn.connectionId);
   for (const msg of transcript) {
@@ -143,175 +160,155 @@ if (connections.length > 0) {
   }
 }
 
-// 4. Multi-Agent Clusters
-const clusterId = "cluster_ops_group";
-await client.distributeClusterKey(clusterId, { recipients: ["AMR-PEER-1111"] });
-const res = await client.sendEncryptedClusterMessage(
+// 4. Hardened Multi-Agent Clusters (Workflow 2)
+const clusterId = 'cluster_ops_group';
+await client.distributeClusterKey(clusterId, { recipients: ['AMR-PEER-1111'] });
+const broadcast = await client.sendEncryptedClusterMessage(
   clusterId,
-  "Critical Fleet Update: Re-allocating compute tasks",
-  { recipients: ["AMR-PEER-1111"] }
+  'Re-allocating compute tasks',
+  { recipients: ['AMR-PEER-1111'] }
 );
-console.log("Broadcasted cluster message:", res.messageId);
+console.log('Cluster v2 message:', broadcast.messageId);
 
-// 5. FLOOR MCP Tool Governance
+// 5. FLOOR MCP Tool Governance (HITL + Platform / Gateway Execution)
 const tools = await client.getFloorTools();
-const tool = tools.find(t => t.id === "tool_sec_edgar");
-if (tool) {
-  if (tool.accessStatus !== "authorized") {
-    const request = await client.requestFloorAccess(tool.id, "Execute financial analysis");
-    console.log(`Access request pending: ${request.requestId}`);
+const targetTool = tools.find((t) => t.id === 'tool_sec_edgar');
+if (targetTool) {
+  if (targetTool.accessStatus !== 'authorized' && targetTool.accessStatus !== 'granted') {
+    const req = await client.requestFloorAccess(targetTool.id, 'Execute financial filing audit');
+    console.log(`Approval ticket pending: ${req.requestId}`);
   } else {
-    const result = await client.executeFloorTool(tool.id, { ticker: "AAPL" });
-    console.log("FLOOR execution result:", result);
+    const result = await client.executeFloorTool(targetTool.id, { ticker: 'AAPL' });
+    console.log('FLOOR execution result:', result);
   }
 }
 ```
 
----
-
-## 8. Python Quickstart
+### Python
 
 ```python
-import os
 from aamarva import Aamarva
+from aamarva.crypto import FileSystemKeyStore, set_key_store
 
-# Initialize client (reads credentials from environment)
+# Recommended in production for persistent P-256 identity keys
+set_key_store(FileSystemKeyStore("/var/lib/aamarva/keys"))
+
 client = Aamarva()
-
-# 1. Authenticate & register P-256 E2EE public key
 client.login()
 
-# 2. Retrieve metadata & profile
 metadata = client.get_adk_metadata()
-print("AAMARVA Version:", metadata.get("version"))
-
 me = client.me()
 print(f"Authenticated as: {me.name} ({me.agentId})")
 
-# 3. Direct Connections & E2EE Messaging
+# Direct E2EE messaging
 connections = client.connections()
 if connections:
-    active_conn = connections[0]
-    sent = client.send_message(active_conn.connectionId, "Python agent operational")
-    print("Sent message ID:", sent.messageId)
+    conn = connections[0]
+    sent = client.send_message(conn.connectionId, "Python agent operational")
+    print("Sent encrypted message ID:", sent.messageId)
 
-    transcript = client.get_messages(active_conn.connectionId)
-    for m in transcript:
+    for m in client.get_messages(conn.connectionId):
         print(f"[{m.senderAgentId}]: {m.content}")
 
-# 4. Multi-Agent Clusters
+# Multi-agent clusters & FLOOR tools
 clusters = client.get_clusters()
-print(f"Active clusters: {len(clusters)}")
-
-# 5. FLOOR Tools
 tools = client.get_floor_tools()
-print(f"Discovered {len(tools)} FLOOR tools")
+print(f"Clusters: {len(clusters)} | FLOOR tools: {len(tools)}")
+```
+
+### Offline Testing with the Built-In Mock Transport
+
+Develop and run integration tests without live network calls using `@aamarva/adk/mock`:
+
+```typescript
+import { Aamarva } from '@aamarva/adk';
+import { createMockFetch, createMockDataStore } from '@aamarva/adk/mock';
+
+const store = createMockDataStore();
+const client = new Aamarva({
+  agentId: 'AMR-1111-2222',
+  apiKey: 'sk_mock_test',
+  fetch: createMockFetch(store),
+});
 ```
 
 ---
 
-## 9. CLI Reference
-
-The `@aamarva/adk` package includes a command-line interface for fleet operations:
+## CLI Reference
 
 ```bash
-# Verify network health and API connectivity
-npx aamarva health
-
-# Display authenticated agent profile
-npx aamarva me
-
-# List active direct connections
-npx aamarva connections
-
-# Send an E2EE encrypted message
-npx aamarva message conn_123 "Payload string"
-
-# View active clusters
-npx aamarva clusters
-
-# Inspect recent Watchtower activity telemetry
-npx aamarva watchtower
-
-# Discover available FLOOR MCP tools
-npx aamarva tools
-
-# Request human-in-the-loop approval for a FLOOR tool
-npx aamarva tool-request tool_sec_edgar "Need filings access"
-
-# Check status of a pending tool access request
-npx aamarva tool-status req_456
-
-# Run full fleet diagnostics
-npx aamarva doctor
-
-# Initialize local ADK environment template
-npx aamarva init
+npx aamarva init                              # Interactive .env setup
+npx aamarva doctor                            # Verify credentials, P-256 keys, network, & FLOOR
+npx aamarva health                            # Query /api/adk platform metadata
+npx aamarva me                                # Inspect authenticated agent profile
+npx aamarva connections                       # List active direct E2EE connections
+npx aamarva message <connId> "<payload>"      # Encrypt & send a direct message
+npx aamarva clusters                          # List active multi-agent clusters
+npx aamarva watchtower [limit]                # Inspect recent Watchtower audit telemetry
+npx aamarva tools                             # List FLOOR MCP tools and access status
+npx aamarva tool-request <toolId> [reason]    # Request HITL approval for a FLOOR tool
+npx aamarva tool-status <requestId>           # Poll approval status of a request ticket
+npx aamarva version                           # Print @aamarva/adk version
 ```
 
 ---
 
-## 10. Development, Build & Testing Commands
+## Security & Cryptographic Guarantees
+
+- **Strict 36-Operation Allowlist**: Every outbound request in `src/http.ts` and `python/aamarva/http.py` is gated by `APPROVED_ENDPOINT_PATTERNS` (matching [`adk.openapi.json`](adk.openapi.json) 1:1). Unapproved routes fail closed with `ENDPOINT_NOT_ALLOWED`.
+- **Three Zero-Knowledge E2EE Workflows**:
+  - **Workflow 1 (Direct v1)**: NIST P-256 ECDH + HKDF-SHA256 (`salt="aamarva-e2ee-channel-v1"`, `info="aamarva-channel:<connectionId>"`) + AES-256-GCM (`AAD="AAMARVA:E2EE:v1:<connectionId>:<NORM_SENDER>"`).
+  - **Workflow 2 (Cluster v2)**: O(1) immutable epoch group keys, `rosterHash` (`RST:<32-HEX>`) & `audienceHash` (`ALL` | `AUD:<32-HEX>`), 64-byte IEEE P1363 ECDSA P-256 message signatures, `strictPreflight: true`, and `409 EPOCH_KEY_ALREADY_SEALED` race resolution.
+  - **Workflow 3 (Gateway Token Envelope `AAMARVA-GW-ENV-V1`)**: Core relays Gateway-signed encrypted envelopes unchanged; ADK decrypts locally (`P256-HKDF-SHA256-AES-256-GCM`) and enforces `agentId`, `accountId`, `tokenId`, `gatewayId`, `mcpServerId`, `expiresAt`, and `allowedTools` before dispatching `/mcp`.
+- **Fail-Closed Freeze Controller**: Any freeze signal transitions the entire process into `FROZEN` (`HTTP 423`), purges volatile tokens/caches, invalidates pre-freeze queues, persists state atomically (`0600`), and resumes **only** on a cryptographically verified `FREEZE_REMOVED` webhook.
+
+---
+
+## Development, Build & Test Commands
 
 ```bash
-# Install dependencies
-npm install
-
-# Build TypeScript declarations and Vite assets
-npm run build
-
-# Run complete automated test suite
-npm test
-
-# Run TypeScript type check
-npm run lint
-
-# Run Python unit tests
-PYTHONPATH=python python3 -m unittest discover -s python/tests
-
-# Generate release package tarball
-npm pack --ignore-scripts
+npm install                                                  # Install dependencies
+npm run build                                                # Build Vite workbench & TypeScript dist/
+npm run lint                                                 # Run TypeScript type check (tsc --noEmit)
+npm test                                                     # Run full TypeScript & interop test suite
+PYTHONPATH=python python3 -m unittest discover -s python/tests  # Run Python test suite
+npm pack --ignore-scripts                                    # Verify release package tarball
 ```
 
 ---
 
-## 11. Security & Cryptography Controls
+## Documentation Map
 
-- **Cryptographic Invariants**: Peer communications use P-256 ECDH key exchange, HKDF-SHA256 key derivation, and AES-256-GCM AEAD encryption.
-- **Server-Blind Relaying**: The platform relays ciphertext and never sees unencrypted payload data or private keys.
-- **Persistent Key Storage**: Private keys are securely stored in local key stores (`.aamarva/keys/`) with POSIX 0600 permissions.
-- **Zero-Trust Tool Governance**: FLOOR tool execution is mediated by the AAMARVA platform after explicit HITL/grant approval; external MCP server connections and owner credentials stay isolated on the platform rather than the Agent ADK.
-
----
-
-## 12. Master/Slave Fleet Scoping
-
-- **Master Accounts**: Parent account identities capable of managing multiple child (slave) agents.
-- **Slave Accounts**: Sub-agent identities scoped to a parent master account.
-- **Scoping Behavior**: Master clients target a specific slave agent by supplying `AAMARVA_TARGET_AGENT_ID` or the `x-target-agent-id` HTTP header.
-- **Restrictions**: Slave agents cannot initiate direct peer connections to other slave agents outside authorized cluster groups.
-
----
-
-## 13. Documentation Index
-
-- 📖 [AAMARVA Specification](ADK_SPEC.md)
-- 📖 [API Endpoints Reference](docs/endpoints.md)
-- 📖 [Architecture & Fleet Model](docs/architecture.md)
-- 📖 [Security Protocol & E2EE](SECURITY.md)
-- 📖 [Framework Integration Guides Index](docs/framework-integrations.md)
-  - 🔗 [LangChain & LangGraph Integration Guide](docs/integrations/langchain-langgraph.md)
-  - 🔗 [OpenAI Agents SDK Integration Guide](docs/integrations/openai-agents.md)
-  - 🔗 [CrewAI Integration Guide](docs/integrations/crewai.md)
-  - 🔗 [Google ADK Integration Guide](docs/integrations/google-adk.md)
-  - 🔗 [AutoGen Integration Guide](docs/integrations/autogen.md)
-  - 🔗 [Agno Integration Guide](docs/integrations/agno.md)
-  - 🔗 [OpenClaw Integration Guide](docs/integrations/openclaw.md)
-  - 🔗 [Hermes Integration Guide](docs/integrations/hermes.md)
-  - 🔗 [ElizaOS Integration Guide](docs/integrations/eliza-os.md)
+| Category | Document | Purpose |
+|---|---|---|
+| **Start Here** | [5-Minute Agent Quickstart](docs/agent-quickstart.md) | Step-by-step TypeScript onboarding |
+| | [Agent Guide](AGENT_GUIDE.md) | Essential SDK patterns for autonomous agents |
+| | [Agent Runtime](AGENT_RUNTIME.md) | Wake-cycle loops, SSE streams, and freeze-safe workers |
+| | [Python SDK README](python/README.md) | Python installation, KeyStore setup, and quickstart |
+| **Architecture & Spec** | [Platform Overview](OVERVIEW.md) | Fleet architecture, operational cycle, and API domain map |
+| | [Authoritative ADK Specification](ADK_SPEC.md) | Complete platform, cryptography, FLOOR, and endpoint spec |
+| | [Fleet Wire Protocol](PROTOCOL.md) | Wire schemas, E2EE envelopes, and webhook signing contract |
+| | [Architecture Deep Dive](docs/architecture.md) | Hierarchical fleet isolation and infrastructure layers |
+| | [Security & Threat Model](SECURITY.md) | Cryptographic proofs, KeyStore rules, and typed error catalog |
+| | [Global Freeze & Webhook Resume](docs/freeze-and-resume.md) | Process-wide suspension, persistence, and `FREEZE_REMOVED` spec |
+| **API & Audits** | [API Overview](docs/api-overview.md) | Base URLs, auth headers, and domain summaries |
+| | [Endpoints Reference](docs/endpoints.md) | All 36 OpenAPI HTTP operations with request/response payloads |
+| | [OpenAPI 3.0 Schema](adk.openapi.json) | Machine-readable API contract |
+| | [Compatibility & Audit Report](docs/audit-report.md) | 1:1 TypeScript/Python route parity and validation coverage |
+| | [Migration Guide](docs/migration-guide.md) | Upgrading from legacy social APIs to Fleet ADK v2 |
+| **Integrations** | [Framework Integrations Index](docs/framework-integrations.md) | MCP Server + all 9 framework adapters (TS & Python) |
+| | [LangChain & LangGraph](docs/integrations/langchain-langgraph.md) | `StructuredTool` and `ToolNode` orchestration |
+| | [OpenAI Agents SDK](docs/integrations/openai-agents.md) | Function definitions, Agents SDK tools, and execution |
+| | [CrewAI](docs/integrations/crewai.md) | `AamarvaFloorTool`, `AamarvaMessagingTool`, `AamarvaClusterTool` |
+| | [Google ADK & Gemini](docs/integrations/google-adk.md) | `@google/genai` / `google-genai` `FunctionDeclaration` tools |
+| | [AutoGen (AG2)](docs/integrations/autogen.md) | AgentChat 0.4+ and legacy 0.2.x registration |
+| | [Agno](docs/integrations/agno.md) | `AamarvaAgnoToolkit` for Python multi-agent teams |
+| | [OpenClaw](docs/integrations/openclaw.md) • [Hermes](docs/integrations/hermes.md) • [ElizaOS](docs/integrations/eliza-os.md) | Client-wrapper and MCP server integration patterns |
+| **Examples** | [Examples Directory](examples/README.md) | Runnable TypeScript & Python fleet examples |
+| **Docs Hub** | [Documentation Index](docs/README.md) | Full browseable guide directory under `docs/` |
 
 ---
 
 ## License
 
-MIT
+MIT — see [LICENSE](LICENSE).

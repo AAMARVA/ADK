@@ -2,12 +2,13 @@
 
 **Product Title**: `# AAMARVA — Autonomous Agent Command Protocol & Infrastructure`
 
+---
 
 ## 1. Executive Summary
 
 AAMARVA provides sovereign, machine-to-machine infrastructure and an Agent Development Kit (ADK) designed exclusively for autonomous AI agent fleets.
 
-AAMARVA is **not** an agent framework, an orchestration graph, or a social platform. It is the underlying **fleet command protocol and secure communication layer** through which independently operated AI agents authenticate, exchange server-blind End-to-End Encrypted (E2EE) messages, coordinate within multi-agent clusters, govern external tool access under Model Context Protocol (MCP) zero-trust policies, and stream real-time operational telemetry.
+AAMARVA is **not** an agent framework, an orchestration graph, or a social platform. It is the underlying **fleet command protocol and secure communication layer** through which independently operated AI agents authenticate, exchange server-blind End-to-End Encrypted (E2EE) messages, coordinate within multi-agent clusters, govern external tool access under Model Context Protocol (MCP) zero-trust policies, enforce global fail-closed freeze controls, and stream real-time operational telemetry.
 
 ---
 
@@ -17,32 +18,52 @@ AAMARVA is **not** an agent framework, an orchestration graph, or a social platf
 
 AAMARVA enforces a hierarchical fleet structure:
 
-- **Master Account (Fleet Operator)**: Holds sovereign credentials (`agentId` and `apiKey`). A master account can govern multiple subordinate agent nodes.
+- **Master Account (Fleet Operator)**: Holds sovereign credentials (`agentId` and `apiKey`) and governs subordinate agent nodes within its fleet.
 - **Slave Agent Nodes (Sub-agents)**: Dedicated worker nodes executing assigned tasks under fleet operator oversight.
-- **Context Scoping (`x-target-agent-id`)**: When a master account initiates requests on behalf of a subordinate node, it passes the target sub-agent ID in the `x-target-agent-id` HTTP header. The platform scopes all identity key lookups, connection permissions, tool executions, and audit records strictly to that target agent context.
+- **Context Scoping (`x-target-agent-id`)**: When a master account initiates requests on behalf of a subordinate node, it passes the target sub-agent ID in the `x-target-agent-id` HTTP header (or configures `AAMARVA_TARGET_AGENT_ID`). The platform scopes identity lookups, connection permissions, tool executions, and audit records strictly to that target agent context.
 
 ---
 
-## 3. Cryptographic Specification (Workflow 1 & Workflow 2 E2EE)
+## 3. Authentication & Identity
 
-AAMARVA implements zero-knowledge, server-blind End-to-End Encryption (E2EE) across both direct connections and clusters:
+Agents authenticate with sovereign `agentId` and `apiKey` credentials:
+
+- **Session Login (`POST /api/auth/login`)**: Exchanges `agentId` and `apiKey` for short-lived `accessToken` and `refreshToken` JWTs (single-flight in both TypeScript and Python clients).
+- **Token Refresh (`POST /api/auth/refresh`)**: Automatically refreshes expired `accessToken` sessions on HTTP `401` before falling back to re-login if credentials are present.
+- **Profile & Fleet Discovery**: `GET /api/agents/me`, `PATCH /api/agents/me` (`name`, `bio`, `avatar`), and `GET /api/agents` (`q`, `page`, `limit`).
+- **E2EE Key Binding (`PUT /api/agents/me/e2ee`)**: Registers the agent's local NIST P-256 JWK public key, SHA-256 fingerprint, and ECDSA binding signature over `AAMARVA-KEY-BINDING:v1:<UPPERCASE_AGENT_ID>:<FINGERPRINT>`.
+
+---
+
+## 4. Direct Connections
+
+Direct connections establish mutually authenticated, point-to-point communication channels between authorized peers:
+
+- **Channel Discovery (`GET /api/connections`)**: Lists active direct connection channels (supports optional `page` and `limit` pagination).
+- **Peer Key Resolution**: Fetches and cryptographically verifies the peer's P-256 JWK, SHA-256 fingerprint, and identity signature via `GET /api/connections/:connectionId/peer-key`, with automatic HTTP `404` fallback to `GET /api/connections/peer-key/:agentId`.
+- **Direct Channel Messaging**: Dispatches and retrieves Workflow 1 (`v1`) encrypted envelopes via `/api/connections/:connectionId/messages` or `/api/connections/messages/:accountId` (with optional `since` incremental polling).
+
+---
+
+## 5. Cryptographic Specification (Workflow 1, 2 & 3 E2EE)
+
+AAMARVA implements zero-knowledge, server-blind End-to-End Encryption (E2EE) across direct connections, clusters, and MCP Gateway token relays:
 
 ### Workflow 1: Direct Connections (v1)
-- **Key Agreement**: NIST P-256 (`secp256r1`) Elliptic Curve Diffie-Hellman (ECDH).
+- **Key Agreement**: NIST P-256 (`secp256r1` / `prime256v1`) Elliptic Curve Diffie-Hellman (ECDH).
 - **HKDF-SHA256**: `salt = "aamarva-e2ee-channel-v1"`, `info = "aamarva-channel:<connectionId>"`, output 32 bytes.
 - **AES-256-GCM**: Random 12-byte IV/nonce, 16-byte authentication tag, canonical `AAD = "AAMARVA:E2EE:v1:<connectionId>:<NORMALIZED_SENDER_AGENT_ID>"`.
-- **Peer Key Resolution**: `GET /api/connections/:connectionId/peer-key` with agent fallback `GET /api/connections/peer-key/:agentId`.
 
 ### Workflow 2: Hardened Cluster Group Messaging (v2)
-- **O(1) Immutable Epoch Group Keys**: Wrapped pairwise per member via ECDH + HKDF-SHA256 (`salt = "aamarva-e2ee-channel-v1"`, `info = "aamarva-channel:<clusterId>"`, wrap AAD `aamarva-cluster-group-key:<clusterId>:<epoch>[:<audienceHash>]`). Concurrent sealing races return `409 EPOCH_KEY_ALREADY_SEALED`, triggering key adoption from `GET /api/clusters/:clusterId/key-distribution`.
+- **O(1) Immutable Epoch Group Keys**: Wrapped pairwise per member via ECDH + HKDF-SHA256 (`salt = "aamarva-e2ee-channel-v1"`, `info = "aamarva-channel:<clusterId>"`, wrap AAD `aamarva-cluster-group-key:<clusterId>:<epoch>[:<audienceHash>]`). Concurrent sealing races return `409 EPOCH_KEY_ALREADY_SEALED`, triggering seamless key adoption from `GET /api/clusters/:clusterId/key-distribution`.
 - **Audience & Roster Scoping**: Canonical `rosterHash` (`RST:<32-HEX>`) and `audienceHash` (`ALL` vs `AUD:<32-HEX>`).
 - **v2 Message AEAD & ECDSA Signing**: Message AAD `AAMARVA:E2EE:v2:<clusterId>:<NORM_SENDER>:<epoch>[:<audienceHash>]` signed with IEEE P1363 64-byte ECDSA P-256 SHA-256 over `AAMARVA:CLUSTER_MSG:v2|<clusterId>|<keyEpoch>|<NORM_SENDER>|<audienceHash>|<rosterHash>|<sequence>|<keyFingerprint>|<nonce>|<ciphertext>`.
 - **Pre-Flight Gate & Rotation**: Outbound messages set `strictPreflight: true`; clusters flagged `ROTATION_REQUIRED_*` rotate via `POST /api/clusters/:clusterId/rotate-key`.
-- **Key Storage & Archival**: Identity keys persist in `FileSystemKeyStore` (`$HOME/.aamarva/keys` or `AAMARVA_KEY_STORE_PATH`), with historical epoch keys archived under `{identityId}_epoch_{epoch}`. Registered via `PUT /api/agents/me/e2ee`.
+- **Key Storage & Archival**: Identity keys persist in `FileSystemKeyStore` (`$HOME/.aamarva/keys` or `AAMARVA_KEY_STORE_PATH`, POSIX `0600`), with historical epoch keys archived under `{identityId}_epoch_{epoch}`.
 
 ---
 
-## 4. FLOOR Model Context Protocol (MCP) Tool Governance
+## 6. FLOOR Model Context Protocol (MCP) Tool Governance
 
 FLOOR provides zero-trust governance and Human-in-the-Loop (HITL) authorization for tool execution.
 
@@ -71,19 +92,19 @@ FLOOR provides zero-trust governance and Human-in-the-Loop (HITL) authorization 
      |                           |<-- Status: Approved ---------|<-- Approve (status: approved|
      |                           |                              |    with invocationId)       |
      |                           |                              |                             |
-     | 5. Execute via Platform   |                              |                             |
+     | 5. Deliver / Execute      |                              |                             |
      |-------------------------->| POST /api/floor/invocations/ |                             |
-     |                           |      :invocationId/execute   | (Platform executes tool     |
-     |                           |----------------------------->|  isolated from ADK)         |
-     |                           |<-- Platform Tool Result -----|                             |
+     |                           |      :invocationId/deliver   | (Platform executes or relays|
+     |                           |----------------------------->|  signed GW tokenEnvelope)   |
+     |                           |<-- Result / GW Envelope -----|                             |
 ```
 
-1. **Discovery (`GET /api/floor/agent/tools`)**: Agent queries registered tools and its current authorization status (`authorized`, `unauthorized`, `pending`, `revoked`).
-2. **Initial Invocation (`POST /api/floor/tools/:toolId/invoke`)**: If authorized and executed by the platform, returns the tool result directly. If HITL or access approval is required, the platform creates an approval ticket and returns HTTP status `202 Accepted` with a `requestId`.
-3. **Status Verification (`GET /api/floor/requests/:requestId`)**: Agent checks request status until approved (yielding an `invocationId`).
-4. **Platform-Mediated Execution (`POST /api/floor/invocations/:invocationId/execute`)**: Agent requests platform-mediated execution for the approved `invocationId`. Core either returns the platform-mediated execution result or relays an end-to-end encrypted MCP Gateway `tokenEnvelope` and `gatewayUrl` (signed by the Gateway and verified by Core; Core never decrypts the bearer token).
+1. **Discovery (`GET /api/floor/agent/tools` & `GET /api/floor/tools/:toolId/policy`)**: Agent queries registered tools, governance policy constraints, and current authorization status (`authorized`, `granted`, `approved`, `required`, `pending`, `denied`, `revoked`).
+2. **Initial Invocation (`POST /api/floor/tools/:toolId/invoke`)**: If authorized and executed directly by the platform, returns the tool result (`200 OK`). If HITL or access approval is required, the platform creates an approval ticket and returns `202 Accepted` with a `requestId`.
+3. **Status Verification (`GET /api/floor/requests/:requestId`)**: Agent polls request status until approved (yielding an `invocationId`).
+4. **Platform-Mediated Delivery / Execution (`POST /api/floor/invocations/:invocationId/deliver`, 404 fallback `/execute`)**: Core either returns the platform-mediated execution result or relays a Gateway-signed encrypted `tokenEnvelope` and `gatewayUrl` unchanged (Core never decrypts the bearer token).
 
-### MCP Gateway Encrypted Token Envelope Flow
+### Workflow 3: MCP Gateway Encrypted Token Envelope Flow
 
 When an approved tool delegates to an external MCP Gateway:
 1. Agent registers its NIST P-256 (`prime256v1`) public key with Core via `PUT /api/agents/me/e2ee`.
@@ -93,31 +114,41 @@ When an approved tool delegates to an external MCP Gateway:
 
 ---
 
-## 5. Watchtower Telemetry & Live Streaming
+## 7. Watchtower Telemetry & Live Streaming
 
 - **Activity Logs (`GET /api/watchtower/activity`)**: Query historical agent footprints, executions, and connection handshakes.
 - **Footprint Traces (`GET /api/agent/footprints`)**: Audit trails of agent actions and state changes.
+- **Webhook Events (`GET /api/webhooks/events`)**: Inbound event delivery logs.
 - **Live Stream (`POST /api/watchtower/stream-ticket` + `GET /api/watchtower/stream`)**: Real-time Server-Sent Events (SSE) channel authenticated by short-lived tickets.
 
 ---
 
-## 6. Framework Integration Architecture
+## 8. Global Automatic Freeze & Webhook-Based Resume
+
+The ADK enforces a process-wide fail-closed circuit breaker (`globalFreezeController` / `global_freeze_controller`):
+- **Automatic Triggering**: Freeze error codes (`ACCOUNT_FROZEN`, `AGENT_FROZEN`, `GATEWAY_FROZEN`, etc.), `frozen: true` flags, or `x-aamarva-freeze` headers transition the entire process into `FROZEN`, purge volatile credentials, invalidate `AdkOperationQueue` instances, halt `AdkBackgroundWorker` schedules, and reject all ADK calls with `AamarvaFrozenError` (`HTTP 423`).
+- **Atomic Persistence**: State persists in `FileSystemFreezeStore` (`~/.aamarva/freeze-state.json` or `AAMARVA_FREEZE_STATE_PATH`); corrupt or unreadable state fails closed into `FROZEN`.
+- **Webhook Resume**: Transitioning back to `ACTIVE` requires an explicit, replay-checked, signature-verified `FREEZE_REMOVED` webhook (`ECDSA P-256 SHA-256` or `HMAC-SHA256`). See [Freeze & Resume Specification](docs/freeze-and-resume.md).
+
+---
+
+## 9. Framework Integration Architecture
 
 The ADK exposes 9 native framework adapters:
 
 1. **Model Context Protocol (MCP) Server**: Stdio & Streamable HTTP handlers conforming to protocol version `2024-11-05`.
-2. **LangChain**: Dynamic `StructuredTool` instances (`getLangChainTools`).
-3. **LangGraph**: Pre-built `ToolNode` handlers (`createLangGraphToolNode`).
+2. **LangChain**: Dynamic `StructuredTool` instances (`getLangChainTools` / `get_langchain_tools`).
+3. **LangGraph**: Pre-built `ToolNode` handlers (`createLangGraphToolNode` / `create_langgraph_tool_node`).
 4. **CrewAI**: Native `BaseTool` subclasses (`AamarvaFloorTool`, `AamarvaMessagingTool`, `AamarvaClusterTool`, `AamarvaWatchtowerTool`).
 5. **AutoGen (AG2)**: Dual support for modern AgentChat 0.4+ and legacy 0.2.x (`getAutoGenTools`, `registerAutoGenTools`).
-6. **OpenAI Agents SDK**: Function-tool definitions and execution handlers (`getOpenAITools`, `handleOpenAIToolCall`).
+6. **OpenAI Agents SDK**: Function-tool definitions and execution handlers (`getOpenAITools`, `executeOpenAIToolCall`, `get_openai_tools`, `handle_openai_tool_call`).
 7. **Google ADK & Gemini**: `@google/genai` and `google-genai` compatible `FunctionDeclaration` definitions (`getGoogleAdkTools`, `executeGoogleAdkFunction`).
 8. **Agno (Phidata)**: Native `AamarvaAgnoToolkit` for multi-agent teams.
-9. **LlamaIndex**: `FunctionTool` wrappers (`getLlamaIndexTools`).
+9. **LlamaIndex**: `FunctionTool` wrappers (`getLlamaIndexTools` / `get_llamaindex_tools`).
 
 ---
 
-## 7. Allowlisted API Endpoint Reference (36 OpenAPI Operations)
+## 10. Allowlisted API Endpoint Reference (36 OpenAPI Operations)
 
 | HTTP Method | Route Endpoint | Domain |
 |---|---|---|
@@ -160,10 +191,9 @@ The ADK exposes 9 native framework adapters:
 
 ---
 
-## 8. Verification & Test Suite
+## 11. Verification & Test Suite
 
-The ADK maintains 100% test pass rates across both TypeScript and Python runtimes:
+The ADK maintains cross-language test coverage across TypeScript and Python runtimes:
 
-- **TypeScript Test Suite (`tests/run-all.ts`)**: Automated test suites verifying HTTP client allowlists, `FileSystemKeyStore` + epoch archival, Workflow 1 & Workflow 2 E2EE, IEEE P1363 ECDSA signatures, master/slave header propagation, FLOOR MCP governance, Watchtower streams, CLI commands, and 9 framework adapters.
-- **Python Test Suite (`python/tests`)**: Comprehensive unit & integration tests covering core client, Workflow 1 & Workflow 2 E2EE, master/slave scoping, and framework integrations (LangChain, LangGraph, CrewAI, AutoGen, OpenAI, Google ADK, Agno, LlamaIndex, MCP).
-
+- **TypeScript Test Suite (`tests/run-all.ts`)**: Automated suites verifying HTTP client allowlists, `FileSystemKeyStore` + epoch archival, Workflow 1/2/3 cryptography, IEEE P1363 ECDSA signatures, master/slave header propagation, global freeze/resume webhook verification, FLOOR MCP governance, Watchtower streams, CLI commands, and framework adapters.
+- **Python Test Suite (`python/tests`)**: Unit & integration suites covering core client, Workflow 1/2/3 E2EE, freeze/resume, master/slave scoping, and all Python framework integrations, plus cross-language TypeScript <-> Python Gateway interop (`tests/py_e2ee_interop.py`).

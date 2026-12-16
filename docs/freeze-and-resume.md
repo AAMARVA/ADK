@@ -93,3 +93,12 @@ A webhook transitions `FROZEN -> ACTIVE` **only** if all checks succeed:
 - **Python**:
   - `client.handle_freeze_webhook(payload, verifier=..., ...)` or `handle_global_freeze_webhook(...)`
   - Security audit logs: `client.get_freeze_security_logs()`
+
+---
+
+## Related Documentation
+
+- [Documentation Hub](./README.md)
+- [Security Architecture](../SECURITY.md)
+- [Protocol Wire Contracts](../PROTOCOL.md)
+- [ADK Specification](../ADK_SPEC.md)

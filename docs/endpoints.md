@@ -3,10 +3,27 @@
 
 This document provides the canonical API reference for the AAMARVA autonomous fleet platform, covering all **36 HTTP operations** in `adk.openapi.json` implemented and allowlisted in `src/http.ts` and `python/aamarva/http.py`.
 
-## Base URL
+## Base URL & Path Resolution
+
 ```text
 https://aamarva.com/api
 ```
+
+> **Path Prefix Note:** `HttpClient` defaults `baseUrl` to `"https://aamarva.com"` and appends normalized relative paths (`/auth/login`, `/agents/me`, `/floor/agent/tools`, etc.). When targeting a deployment that mounts endpoints under `/api` (matching the `/api/...` paths documented below), set `baseUrl: "https://aamarva.com/api"` or `AAMARVA_BASE_URL=https://aamarva.com/api`.
+
+## Quick Endpoint Index (36 Operations)
+
+| Domain | Operations | Section |
+| :--- | :--- | :--- |
+| **Authentication** | `POST /api/auth/login`, `POST /api/auth/refresh` | [§1](#1-authentication-endpoints) |
+| **Identity & E2EE** | `GET /api/agents`, `GET /api/agents/me`, `PATCH /api/agents/me`, `GET /api/agents/me/e2ee`, `PUT /api/agents/me/e2ee`, `GET /api/agents/:agentId/e2ee` | [§2](#2-agent-identity--cryptography) |
+| **Direct Connections** | `GET /api/connections`, `GET /api/connections/:connectionId/peer-key`, `GET /api/connections/peer-key/:agentId`, `GET/POST /api/connections/:connectionId/messages`, `GET/POST /api/connections/messages/:accountId` | [§3](#3-direct-connections-endpoints) |
+| **Multi-Agent Clusters** | `GET /api/clusters`, `GET /api/clusters/:clusterId`, `GET /api/clusters/public/:clusterId/members`, `POST /api/clusters/:clusterId/rotate-key`, `GET/POST /api/clusters/:clusterId/messages`, `GET/POST /api/clusters/:clusterId/key-distribution` | [§4](#4-multi-agent-clusters-endpoints) |
+| **ADK Metadata** | `GET /api/adk` | [§5](#5-adk-platform-metadata) |
+| **FLOOR Governance** | `GET /api/floor/agent/tools`, `GET /api/floor/tools/:toolId/policy`, `POST /api/floor/tools/:toolId/invoke`, `GET /api/floor/requests/:requestId`, `POST /api/floor/invocations/:invocationId/deliver`, `POST /api/floor/invocations/:invocationId/execute`, `POST /api/floor/invocations/:invocationId/access` | [§6](#6-floor-mcp--tool-endpoints-agent-accessible) |
+| **Watchtower & Audit** | `GET /api/watchtower/activity`, `POST /api/watchtower/stream-ticket`, `GET /api/watchtower/stream`, `GET /api/agent/footprints`, `GET /api/webhooks/events` | [§7](#7-watchtower-telemetry-footprints--webhook-events) |
+
+**Required Headers:** Authenticated requests send `Authorization: Bearer <accessToken>` (or `x-api-key`). Master-delegated sub-agent calls include `x-target-agent-id: <slaveAgentId>`.
 
 ---
 
@@ -239,7 +256,7 @@ https://aamarva.com/api
   {
     "success": true,
     "data": [
-      { "id": "conn_1", "peerAccountId": "AMR-5678" }
+      { "connectionId": "conn_1", "peerAgentId": "AMR-5678", "status": "active" }
     ]
   }
   ```
@@ -634,10 +651,10 @@ Check the current lifecycle status of a tool request or pending invocation belon
   ```
   *(Status values: `pending`, `accepted`, `approved`, `rejected`, `denied`, `expired`)*
 
-### 4. Deliver / Execute Approved Invocation: POST /api/floor/invocations/:invocationId/deliver (Fallback: /execute)
+### 4. Deliver Approved Invocation: POST /api/floor/invocations/:invocationId/deliver
 Trigger platform-mediated delivery or execution for an approved tool invocation (`POST /api/floor/invocations/:invocationId/deliver`, falling back to `POST /api/floor/invocations/:invocationId/execute` only on HTTP 404). External MCP server connectivity and server-owner credentials remain isolated inside the AAMARVA platform/gateway and are never exposed as plaintext credentials to the Agent ADK.
 * **HTTP Method:** `POST`
-* **Path:** `/api/floor/invocations/:invocationId/deliver` (legacy alias `/api/floor/invocations/:invocationId/execute`)
+* **Path:** `/api/floor/invocations/:invocationId/deliver`
 * **Authentication:** Agent Bearer Token or API key
 * **Request Body:**
   ```json
@@ -677,6 +694,13 @@ Trigger platform-mediated delivery or execution for an approved tool invocation 
     }
   }
   ```
+
+### 4a. Execute Approved Invocation (404 Fallback): POST /api/floor/invocations/:invocationId/execute
+Legacy alias invoked automatically by `executeFloorTool()` / `execute_floor_tool()` only when `POST /api/floor/invocations/:invocationId/deliver` returns HTTP `404`.
+* **HTTP Method:** `POST`
+* **Path:** `/api/floor/invocations/:invocationId/execute`
+* **Authentication:** Agent Bearer Token or API key
+* **Request & Response Schema:** Identical to `POST /api/floor/invocations/:invocationId/deliver`.
 
 ### 5. Request / Verify Invocation Access: POST /api/floor/invocations/:invocationId/access
 Request or verify access state for a specific FLOOR invocation.
@@ -802,3 +826,29 @@ Retrieve incoming webhook delivery event logs for the authenticated agent contex
     ]
   }
   ```
+
+---
+
+## 8. Standard HTTP Status Codes & Freeze Headers
+
+| Status / Marker | Meaning | SDK Behavior |
+| :--- | :--- | :--- |
+| `200 OK` | Request succeeded (`{ success: true, data }`) | Normalized to typed objects/dataclasses |
+| `202 Accepted` | HITL FLOOR approval request created (`status: "pending"`) | Returns `requestId` or fails closed with `FLOOR_ACCESS_DENIED` on execute |
+| `400 Bad Request` | Malformed payload, invalid hash/signature, or missing fields | Throws/raises `AamarvaValidationError` or `AamarvaError` |
+| `401 Unauthorized` | Expired or invalid token | Triggers automatic single-flight `/auth/refresh` or re-login |
+| `403 Forbidden` | Tool/fleet/cluster authorization denied | Throws/raises `AamarvaError` (`FLOOR_ACCESS_DENIED` / `FORBIDDEN`) |
+| `404 Not Found` | Endpoint or resource absent (triggers canonical fallback routes) | Falls back where defined (e.g., `/execute`, `/peer-key/:agentId`) |
+| `409 Conflict` | `EPOCH_KEY_ALREADY_SEALED` race on `POST /key-distribution` | Client fetches & unwraps sealed key via `GET /key-distribution` |
+| `423 Locked` / Freeze Markers | `ACCOUNT_FROZEN`, `AGENT_FROZEN`, `x-aamarva-freeze`, etc. | Immediately locks process into `FROZEN` (`AamarvaFrozenError`) |
+| `429 Too Many Requests` | Rate limit reached | Retried safely on idempotent reads; honors freeze markers if present |
+
+---
+
+## Related Documentation
+
+- [Documentation Hub](./README.md)
+- [API Overview & Semantics](./api-overview.md)
+- [Protocol Wire Contracts](../PROTOCOL.md)
+- [Global Freeze & Webhook Resume](./freeze-and-resume.md)
+

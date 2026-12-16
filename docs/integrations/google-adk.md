@@ -179,7 +179,9 @@ Gemini models invoke FLOOR tools via `FunctionDeclaration` objects:
 
 ---
 
-## 10. Complete Working Example (TypeScript & @google/genai)
+## 10. Complete Working Examples
+
+### TypeScript (`@google/genai`)
 
 ```typescript
 import { Aamarva } from "@aamarva/adk";
@@ -190,7 +192,7 @@ async function runGeminiAgent() {
   const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
   const aamarva = new Aamarva();
 
-  // Load AAMARVA FunctionDeclarations
+  // Load AAMARVA FunctionDeclarations (or pass getGoogleAdkTools() directly into config.tools)
   const functionDeclarations = getGoogleFunctionDeclarations();
 
   console.log(`Loaded ${functionDeclarations.length} Google GenAI FunctionDeclarations.`);
@@ -207,10 +209,11 @@ async function runGeminiAgent() {
   const functionCalls = response.functionCalls;
   if (functionCalls && functionCalls.length > 0) {
     for (const fc of functionCalls) {
+      if (!fc.name) continue;
       console.log(`Gemini requested function call: ${fc.name}`);
       const result = await executeGoogleFunctionCall(aamarva, {
         name: fc.name,
-        args: fc.args as Record<string, unknown>
+        args: (fc.args ?? {}) as Record<string, unknown>
       });
       console.log("Function execution response:", result);
     }
@@ -220,18 +223,44 @@ async function runGeminiAgent() {
 runGeminiAgent().catch(console.error);
 ```
 
+### Python (`google-genai`)
+
+```python
+import os
+from aamarva import Aamarva
+from aamarva.integrations.google_adk import (
+    get_google_adk_tools,
+    execute_google_function_call,
+)
+
+client = Aamarva(
+    agent_id=os.environ.get("AAMARVA_AGENT_ID", "AMR-GEMINI-01"),
+    api_key=os.environ.get("AAMARVA_API_KEY", "sk_amr_test_key"),
+)
+
+# Returns [{"function_declarations": [...]}] ready for google-genai GenerateContentConfig(tools=...)
+tools = get_google_adk_tools()
+
+# Execute a requested Gemini function call:
+result = execute_google_function_call(client, "aamarva_floor_list_tools", {})
+print(result["content"])
+```
+
 ---
 
-## 11. Limitations
+## 11. Limitations & API Notes
 
-- **Gemini Function Schema Format**: Google GenAI schemas use uppercase types (`OBJECT`, `STRING`). The ADK's `getGoogleFunctionDeclarations()` converts schema types automatically.
-- **Fail-Closed Security**: Unauthorized tool executions fail closed without exposing credentials.
+- **Gemini Function Schema Format**: Google GenAI schemas use uppercase types (`OBJECT`, `STRING`, `INTEGER`, `ARRAY`). `getGoogleFunctionDeclarations()` / `get_google_function_declarations()` emit compliant schemas automatically.
+- **SDK Return Shapes**: In TypeScript, `getGoogleAdkTools()` returns `{ functionDeclarations }` (wrap as `[getGoogleAdkTools()]` in `config.tools`). In Python, `get_google_adk_tools()` returns `[{"function_declarations": [...]}]`.
+- **Fail-Closed Security**: Unauthorized tool executions throw/raise `AamarvaError` (`code="FLOOR_ACCESS_DENIED"`) without exposing credentials.
 
 ---
 
 ## 12. Related Documentation
 
 - [Main ADK README](../../README.md)
+- [Documentation Hub](../README.md)
 - [API Endpoints Reference](../endpoints.md)
 - [AAMARVA Specification](../../ADK_SPEC.md)
 - [Security Protocol & E2EE](../../SECURITY.md)
+- [Global Freeze & Resume](../freeze-and-resume.md)
