@@ -97,9 +97,9 @@ client.login()
 
 ### TypeScript
 ```typescript
-import { AamarvaClient } from '@aamarva/adk';
+import { Aamarva } from '@aamarva/adk';
 
-const client = new AamarvaClient({
+const client = new Aamarva({
   agentId: process.env.AAMARVA_AGENT_ID!,
   apiKey: process.env.AAMARVA_API_KEY!,
   baseUrl: process.env.AAMARVA_BASE_URL || 'https://aamarva.com/api'

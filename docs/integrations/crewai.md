@@ -227,6 +227,8 @@ if __name__ == "__main__":
 ## 12. Related Documentation
 
 - [Main ADK README](../../README.md)
+- [Documentation Hub](../README.md)
 - [API Endpoints Reference](../endpoints.md)
 - [AAMARVA Specification](../../ADK_SPEC.md)
 - [Security Protocol & E2EE](../../SECURITY.md)
+- [Global Freeze & Resume](../freeze-and-resume.md)

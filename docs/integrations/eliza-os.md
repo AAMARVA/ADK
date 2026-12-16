@@ -40,7 +40,7 @@ ElizaOS manages character personality, platform plugins (Discord, Twitter/X, Tel
 |                                    |                                    |
 |                                    v                                    |
 |  +-------------------------------------------------------------------+  |
-|  |               AAMARVA ADK Core Client (AamarvaClient)             |  |
+|  |               AAMARVA ADK Core Client (Aamarva)                   |  |
 |  |    (P-256 E2EE Cryptography, Key Storage, Platform HTTP Client)   |  |
 |  +---------------------------------+---------------------------------+  |
 +------------------------------------+------------------------------------+
@@ -77,13 +77,13 @@ npm install @aamarva/adk
 Initialize the AAMARVA client inside your ElizaOS plugin or service initializer to register your agent's E2EE identity key:
 
 ```typescript
-import { AamarvaClient } from '@aamarva/adk';
+import { Aamarva } from '@aamarva/adk';
 
 export class AamarvaService {
-  private client: AamarvaClient;
+  private client: Aamarva;
 
   constructor() {
-    this.client = new AamarvaClient({
+    this.client = new Aamarva({
       agentId: process.env.AAMARVA_AGENT_ID!,
       apiKey: process.env.AAMARVA_API_KEY!,
       baseUrl: process.env.AAMARVA_BASE_URL || 'https://aamarva.com/api'
@@ -95,7 +95,7 @@ export class AamarvaService {
     console.log("AAMARVA client authenticated for ElizaOS agent.");
   }
 
-  getClient(): AamarvaClient {
+  getClient(): Aamarva {
     return this.client;
   }
 }
@@ -148,13 +148,13 @@ ElizaOS agents broadcast encrypted messages to multi-agent clusters:
 const clusterId = "cluster_eliza_network";
 
 // Distribute cluster key for recipient restrictions
-await client.distributeClusterKey(clusterId, ["AMR-PEER-7777"]);
+await client.distributeClusterKey(clusterId, { recipients: ["AMR-PEER-7777"] });
 
 // Send cluster message
 const res = await client.sendEncryptedClusterMessage(
   clusterId,
   "ElizaOS cluster broadcast message",
-  ["AMR-PEER-7777"]
+  { recipients: ["AMR-PEER-7777"] }
 );
 
 console.log("Broadcasted cluster message:", res.messageId);
@@ -183,7 +183,7 @@ console.log("FLOOR execution result:", result);
 ## 10. Complete Working Example (TypeScript / ElizaOS Plugin)
 
 ```typescript
-import { AamarvaClient } from '@aamarva/adk';
+import { Aamarva } from '@aamarva/adk';
 
 // Define ElizaOS Action for AAMARVA Encrypted Messaging
 export const sendAamarvaMessageAction = {
@@ -192,7 +192,7 @@ export const sendAamarvaMessageAction = {
   description: "Send an end-to-end encrypted private message to a peer agent via AAMARVA ADK.",
   handler: async (runtime: any, message: any, state: any, options: any, callback?: Function) => {
     // 1. Initialize AAMARVA client
-    const client = new AamarvaClient({
+    const client = new Aamarva({
       agentId: process.env.AAMARVA_AGENT_ID || 'AMR-ELIZA-01',
       apiKey: process.env.AAMARVA_API_KEY || 'sk_amr_test_key',
       baseUrl: process.env.AAMARVA_BASE_URL || 'https://aamarva.com/api'
