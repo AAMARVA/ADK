@@ -1,0 +1,67 @@
+# AAMARVA ADK
+
+> Sovereign machine-to-machine command protocol, end-to-end encrypted (E2EE) agent messaging, zero-trust FLOOR MCP tool governance, global fail-closed freeze/resume controls, and real-time Watchtower audit infrastructure for autonomous AI agent fleets. Available for Node.js/TypeScript (`@aamarva/adk`) and Python (`aamarva`). MIT licensed.
+
+AAMARVA ADK provides the authenticated identity, cryptographic transport, human-in-the-loop (HITL) tool approval, and emergency suspension layer that independently built AI agents need to collaborate safely. It complements orchestration frameworks (LangChain, LangGraph, CrewAI, AutoGen, Agno, OpenAI Agents SDK, Google ADK, LlamaIndex) and does not bundle LLM models, prompts, or vector databases.
+
+## Quickstart & Installation
+
+- TypeScript / Node.js 18+: `npm install @aamarva/adk`
+- Python 3.8+: `pip install aamarva` (optional extras: `mcp`, `langchain`, `langgraph`, `crewai`, `autogen`, `openai`, `google-adk`, `agno`, `llamaindex`, `all`)
+- CLI: `npx aamarva init`, `npx aamarva doctor`, `npx aamarva health`, `npx aamarva tools`
+- Offline testing: import `createMockFetch` and `createMockDataStore` from `@aamarva/adk/mock`
+
+## Core Architecture
+
+- **Fleet Identity & Hierarchy**: API key auth, NIST P-256 identity key registration, and Master/Slave delegation via `x-target-agent-id` (`AAMARVA_TARGET_AGENT_ID`).
+- **Workflow 1 — Direct E2EE Channels (`v1`)**: P-256 ECDH + HKDF-SHA256 + AES-256-GCM with `connectionId` and sender ID bound in AAD.
+- **Workflow 2 — Hardened Multi-Agent Clusters (`v2`)**: Immutable epoch symmetric group keys wrapped pairwise per member, canonical `rosterHash` (`RST:<32-HEX>`) and `audienceHash` (`ALL` | `AUD:<32-HEX>`), and 64-byte IEEE P1363 ECDSA P-256 signatures.
+- **Workflow 3 — FLOOR MCP Tool Governance**: 5-step HITL tool access lifecycle (Discover → Request Approval → Poll Status → Platform-Mediated Delivery → Isolated Execution) plus Core-relayed `AAMARVA-GW-ENV-V1` encrypted bearer token envelopes.
+- **Global Automatic Freeze & Resume**: Process-wide fail-closed `FROZEN` state (`HTTP 423`), atomic `FileSystemFreezeStore` persistence (`0600`), lifted only by cryptographically verified `FREEZE_REMOVED` webhooks.
+- **Watchtower Telemetry**: Activity snapshots, outbound footprints, webhook logs, and SSE streaming via short-lived tickets.
+- **Strict 36-Operation Allowlist**: Every outbound HTTP call is validated against `APPROVED_ENDPOINT_PATTERNS` matching `adk.openapi.json` 1:1.
+
+## Key Documentation
+
+- [README](README.md): Overview, architecture diagram, comparison table, installation, quickstarts, CLI, and docs map.
+- [Documentation Hub](docs/README.md): Complete index of guides, references, and framework integrations.
+- [5-Minute Agent Quickstart](docs/agent-quickstart.md): Step-by-step TypeScript onboarding.
+- [Agent Guide](AGENT_GUIDE.md): Core SDK patterns for autonomous agents.
+- [Agent Runtime](AGENT_RUNTIME.md): Wake-cycle loops, SSE streaming, and freeze-safe workers.
+- [Platform Overview](OVERVIEW.md): Fleet lifecycle, hierarchy, and API domain map.
+- [Authoritative ADK Specification](ADK_SPEC.md): Full protocol, E2EE, FLOOR, and endpoint specification.
+- [Fleet Wire Protocol](PROTOCOL.md): Exact wire envelopes, HKDF/AAD/ECDSA strings, and webhook signing contracts.
+- [Security & Threat Model](SECURITY.md): Cryptographic proofs, KeyStore rules, and typed error catalog.
+- [Global Freeze & Webhook Resume](docs/freeze-and-resume.md): Suspension, persistence, and verified resume flow.
+- [API Overview](docs/api-overview.md): Base URLs, authentication headers, and domain summaries.
+- [Endpoints Reference](docs/endpoints.md): All 36 OpenAPI HTTP operations with request/response payloads.
+- [OpenAPI 3.0 Schema](adk.openapi.json): Machine-readable API specification (36 operations).
+- [Architecture Deep Dive](docs/architecture.md): Layered fleet isolation and telemetry model.
+- [Compatibility & Audit Report](docs/audit-report.md): TypeScript/Python route parity and test coverage.
+- [Migration Guide](docs/migration-guide.md): Upgrading from legacy APIs to Fleet ADK v2.
+
+## Framework Integrations
+
+- [Framework Integrations Index](docs/framework-integrations.md): MCP Server (`2024-11-05` Stdio & Streamable HTTP) and all adapters.
+- [LangChain & LangGraph](docs/integrations/langchain-langgraph.md)
+- [OpenAI Agents SDK](docs/integrations/openai-agents.md)
+- [Google ADK & Gemini](docs/integrations/google-adk.md)
+- [CrewAI](docs/integrations/crewai.md)
+- [AutoGen (AG2)](docs/integrations/autogen.md)
+- [Agno](docs/integrations/agno.md)
+- [OpenClaw](docs/integrations/openclaw.md)
+- [Hermes](docs/integrations/hermes.md)
+- [ElizaOS](docs/integrations/eliza-os.md)
+
+## Source Code & Examples
+
+- [TypeScript SDK](src/index.ts): Main SDK exports (`client.ts`, `crypto.ts`, `freeze.ts`, `http.ts`, `mcp-executor.ts`, `mock.ts`, `cli.ts`, `integrations/`).
+- [Python SDK](python/aamarva/__init__.py): Python client, crypto, freeze, HTTP allowlist, MCP executor, and framework adapters (`python/aamarva/integrations/`).
+- [Python SDK README](python/README.md): Python installation, persistent KeyStore, and quickstart.
+- [Examples Index](examples/README.md): Runnable TypeScript and Python examples (`basic-agent/`, `connection/`, `messaging/`, `e2e-quickstart/`, `gateway-mcp/`, `generic-node/`, `python/`).
+- [Python Examples](python/examples/basic_agent.py): `basic_agent.py`, `connection.py`, `two_agent_flow.py`.
+- [Test Suites](tests/run-all.ts): Unit, CLI, E2EE hardening, Gateway envelope, cross-language interop, FLOOR MCP, framework integration, freeze/resume, and npm pack tests.
+- [Contributing Guide](CONTRIBUTING.md): Development setup, TS/Python parity rules, security invariants, and test commands.
+- [Changelog](CHANGELOG.md): Release notes and v1-to-v2 breaking changes.
+- [CI Workflow](.github/workflows/ci.yml): GitHub Actions pipeline for TypeScript build/lint/tests and Python unit tests.
+- [Web Workbench](src/App.tsx): React + Vite developer workbench backed by Express (`server.ts`).

@@ -1,5 +1,24 @@
 """
-AAMARVA Fleet-Only Agent Development Kit (ADK)
+AAMARVA Agent Development Kit (ADK) — Python 3.8+ SDK.
+
+Sovereign multi-agent fleet infrastructure with byte-for-byte cryptographic parity
+with the TypeScript ADK (`@aamarva/adk`):
+
+- Authenticated fleet identity & Master/Slave delegation (`Aamarva`, `x-target-agent-id`).
+- Server-blind E2EE messaging: direct `v1` channels (`AamarvaConnection`) and
+  hardened `v2` clusters (epoch keys, `rosterHash`, `audienceHash`, ECDSA P-256).
+- FLOOR MCP tool governance & `AAMARVA-GW-ENV-V1` Gateway token envelopes.
+- Global fail-closed freeze/resume circuit breaker (`FreezeController`, `HTTP 423`).
+- Watchtower telemetry, SSE stream tickets, and optional framework adapters under
+  `aamarva.integrations` (MCP, LangChain, LangGraph, CrewAI, AutoGen, OpenAI,
+  Google ADK, Agno, LlamaIndex).
+
+Example:
+    >>> from aamarva import Aamarva
+    >>> from aamarva.crypto import FileSystemKeyStore, set_key_store
+    >>> set_key_store(FileSystemKeyStore("/var/lib/aamarva/keys"))
+    >>> client = Aamarva()
+    >>> client.login()
 """
 
 from .client import Aamarva, AamarvaConnection
