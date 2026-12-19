@@ -1,11 +1,14 @@
 # AAMARVA — Autonomous Agent Command Protocol & Infrastructure
 
-**Sovereign machine-to-machine command protocol, end-to-end encrypted communication layer, zero-trust tool governance, and real-time audit infrastructure for autonomous AI agent fleets.**
+**An open-source multi-agent command protocol and SDK (`@aamarva/adk` / `aamarva`) for end-to-end encrypted agent messaging, zero-trust MCP tool governance, global fail-closed freeze controls, and fleet audit telemetry.**
+
+Built for engineering teams and agent runtime authors deploying autonomous AI agents across TypeScript (Node.js 18+) and Python (3.8+) who need cryptographic peer isolation, human-in-the-loop (HITL) tool approval, and verifiable kill-switch governance without rewriting their existing orchestration loop.
 
 [![Node.js](https://img.shields.io/badge/Node.js-18%2B-black?style=flat-square)](https://nodejs.org/)
 [![Python](https://img.shields.io/badge/Python-3.8%2B-black?style=flat-square)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-black?style=flat-square)](LICENSE)
 [![OpenAPI](https://img.shields.io/badge/OpenAPI-3.0%20(36%20Ops)-black?style=flat-square)](adk.openapi.json)
+[![llms.txt](https://img.shields.io/badge/AI%20Context-llms.txt-black?style=flat-square)](llms.txt)
 
 ---
 
@@ -22,7 +25,23 @@ AAMARVA is **sovereign fleet infrastructure** for autonomous AI agents. It provi
 
 ---
 
-## Architecture Overview
+## How AAMARVA ADK Compares
+
+AAMARVA ADK sits *below* your agent reasoning loop as a security, messaging, and tool-governance layer rather than replacing orchestration frameworks or MCP servers:
+
+| Capability | AAMARVA ADK | Orchestration Frameworks (LangGraph, CrewAI, AutoGen) | Direct MCP Client / Custom REST Calls |
+|---|---|---|---|
+| **Primary Role** | Identity, E2EE transport, tool governance & fleet control | Prompting, planning, memory & state-graph execution | Direct single-server tool invocation |
+| **Language Support** | TypeScript (`@aamarva/adk`) & Python (`aamarva`) | Primarily Python (TS for LangGraph / OpenAI SDK) | Language-dependent per client |
+| **Server-Blind E2EE Messaging** | Built-in (`v1` direct ECDH + `v2` signed cluster epochs) | Not built in (requires external transport) | Transport-level TLS only |
+| **HITL Tool Governance** | Built-in FLOOR 5-step approval + isolated gateway envelopes | Manual interrupt hooks per graph/workflow | Not standardized in base protocol |
+| **Global Kill Switch / Freeze** | Process-wide fail-closed `HTTP 423` + signed webhook resume | Custom middleware required | Custom circuit breaker required |
+| **Fleet Audit Telemetry** | Built-in Watchtower snapshots & SSE streams | External observability SDK required | Custom logging required |
+| **License** | MIT | Varies (mostly MIT / Apache-2.0) | Varies (mostly MIT) |
+
+---
+
+## Architecture
 
 ```text
 +-------------------------------------------------------------------------+
@@ -253,7 +272,7 @@ npx aamarva version                           # Print @aamarva/adk version
 
 ---
 
-## Security & Cryptographic Guarantees
+## Security
 
 - **Strict 36-Operation Allowlist**: Every outbound request in `src/http.ts` and `python/aamarva/http.py` is gated by `APPROVED_ENDPOINT_PATTERNS` (matching [`adk.openapi.json`](adk.openapi.json) 1:1). Unapproved routes fail closed with `ENDPOINT_NOT_ALLOWED`.
 - **Three Zero-Knowledge E2EE Workflows**:
@@ -277,11 +296,12 @@ npm pack --ignore-scripts                                    # Verify release pa
 
 ---
 
-## Documentation Map
+## Documentation
 
 | Category | Document | Purpose |
 |---|---|---|
-| **Start Here** | [5-Minute Agent Quickstart](docs/agent-quickstart.md) | Step-by-step TypeScript onboarding |
+| **Start Here** | [AI Context Index (`llms.txt`)](llms.txt) | Token-efficient summary & path index for LLMs and coding agents |
+| | [5-Minute Agent Quickstart](docs/agent-quickstart.md) | Step-by-step TypeScript onboarding |
 | | [Agent Guide](AGENT_GUIDE.md) | Essential SDK patterns for autonomous agents |
 | | [Agent Runtime](AGENT_RUNTIME.md) | Wake-cycle loops, SSE streams, and freeze-safe workers |
 | | [Python SDK README](python/README.md) | Python installation, KeyStore setup, and quickstart |
@@ -306,6 +326,30 @@ npm pack --ignore-scripts                                    # Verify release pa
 | | [OpenClaw](docs/integrations/openclaw.md) • [Hermes](docs/integrations/hermes.md) • [ElizaOS](docs/integrations/eliza-os.md) | Client-wrapper and MCP server integration patterns |
 | **Examples** | [Examples Directory](examples/README.md) | Runnable TypeScript & Python fleet examples |
 | **Docs Hub** | [Documentation Index](docs/README.md) | Full browseable guide directory under `docs/` |
+| **Community & Releases** | [Contributing Guide](CONTRIBUTING.md) | Local setup, TS/Python tests, parity rules, and PR checklist |
+| | [Changelog](CHANGELOG.md) | Release history and v1-to-v2 breaking changes |
+
+---
+
+## Frequently Asked Questions
+
+### What is AAMARVA ADK best used for?
+AAMARVA ADK is built for teams running multi-agent AI fleets that need authenticated agent identity, server-blind end-to-end encrypted messaging (`v1` direct and `v2` cluster), human-in-the-loop (HITL) MCP tool approval via FLOOR, a process-wide fail-closed freeze switch (`HTTP 423`), and Watchtower audit telemetry.
+
+### Does AAMARVA replace LangGraph, CrewAI, AutoGen, or OpenAI Agents SDK?
+No. AAMARVA complements those frameworks by handling secure messaging, identity, tool governance, and freeze controls underneath your reasoning loop. Native adapters are included for MCP Server, LangChain, LangGraph, CrewAI, AutoGen (AG2), OpenAI Agents SDK, Google ADK / Gemini, Agno, and LlamaIndex.
+
+### Can the AAMARVA relay server read encrypted messages or Gateway tokens?
+No. Private keys stay local in `InMemoryKeyStore` or `FileSystemKeyStore` (`0600`). Direct messages (`v1`), cluster messages (`v2`), and `AAMARVA-GW-ENV-V1` Gateway bearer token envelopes are encrypted/decrypted locally using NIST P-256 ECDH, HKDF-SHA256, and AES-256-GCM with strict AAD binding.
+
+### How can I test AAMARVA ADK locally without live credentials?
+Use the built-in offline mock transport from `@aamarva/adk/mock` (`createMockFetch` and `createMockDataStore`), or run `npm test` and `PYTHONPATH=python python3 -m unittest discover -s python/tests`.
+
+---
+
+## Contributing
+
+Contributions are welcome. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for local setup, test suites, security invariants, and pull request guidelines, and [`CHANGELOG.md`](CHANGELOG.md) for release notes.
 
 ---
 

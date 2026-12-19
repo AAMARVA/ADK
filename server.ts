@@ -14,11 +14,23 @@ async function startServer() {
   const app = express();
   app.use(express.json());
 
-  // Load specs
+  // Load specs & discovery files
   const OPENAPI_SPEC = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'adk.openapi.json'), 'utf8'));
   const ADK_SPECIFICATION = fs.readFileSync(path.join(process.cwd(), 'ADK_SPEC.md'), 'utf8');
+  const LLMS_TXT = fs.existsSync(path.join(process.cwd(), 'llms.txt'))
+    ? fs.readFileSync(path.join(process.cwd(), 'llms.txt'), 'utf8')
+    : '';
 
-  // --- API Routes ---
+  // --- Discovery & API Routes ---
+
+  app.get('/llms.txt', (req, res) => {
+    res.type('text/plain').send(LLMS_TXT);
+  });
+
+  app.get('/robots.txt', (req, res) => {
+    const origin = `${req.protocol}://${req.get('host')}`;
+    res.type('text/plain').send(`User-agent: *\nAllow: /\n# LLM context: ${origin}/llms.txt\n`);
+  });
   
   app.get('/api/adk/spec-markdown', (req, res) => {
     res.type('text/markdown').send(ADK_SPECIFICATION);
